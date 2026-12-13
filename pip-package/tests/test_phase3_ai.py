@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 # ============================================================
 
 
+@patch.dict(sys.modules, {"zvec.extension": None, "sentence_transformers": None})
 class TestEmbeddingProviderInit(unittest.TestCase):
     """Test EmbeddingProvider initialization and fallback logic."""
 
@@ -64,6 +65,7 @@ class TestEmbeddingProviderInit(unittest.TestCase):
         self.assertIsNone(provider.embed_sparse("test"))
 
 
+@patch.dict(sys.modules, {"zvec.extension": None, "sentence_transformers": None})
 class TestEmbeddingProviderDense(unittest.TestCase):
     """Test dense embedding generation."""
 
@@ -175,10 +177,20 @@ class TestSearchPipeline(unittest.TestCase):
         pipeline = SearchPipeline(self.engine, self.provider)
 
         pipeline.search("test", top_k=5, filter_expr='language = "go"')
-        # Should call search_functions (dense-only since no sparse)
-        self.engine.search_functions.assert_called()
-        call_kwargs = self.engine.search_functions.call_args.kwargs
+        # Query text enables automatic BM25 even without a sparse provider.
+        self.engine.hybrid_search.assert_called_once()
+        self.engine.search_functions.assert_not_called()
+        call_kwargs = self.engine.hybrid_search.call_args.kwargs
         self.assertEqual(call_kwargs["filter_expr"], 'language = "go"')
+
+    def test_vector_only_recall(self):
+        from flashmemory.search_pipeline import SearchPipeline
+        pipeline = SearchPipeline(self.engine, self.provider)
+        pipeline._recall_functions([0.1] * 384, None, 5, 'language = "go"', True)
+        self.engine.hybrid_search.assert_not_called()
+        self.engine.search_functions.assert_called_once_with(
+            query_vector=[0.1] * 384, top_k=5, filter_expr='language = "go"'
+        )
 
     def test_search_modules(self):
         """Test module search."""
@@ -200,7 +212,7 @@ class TestSearchPipeline(unittest.TestCase):
             language="go",
             package="main",
         )
-        call_kwargs = self.engine.search_functions.call_args.kwargs
+        call_kwargs = self.engine.hybrid_search.call_args.kwargs
         filter_expr = call_kwargs["filter_expr"]
         self.assertIn("language", filter_expr)
         self.assertIn("go", filter_expr)
@@ -210,7 +222,7 @@ class TestSearchPipeline(unittest.TestCase):
     def test_search_empty_results(self):
         """Test search returning no results."""
         from flashmemory.search_pipeline import SearchPipeline
-        self.engine.search_functions.return_value = []
+        self.engine.hybrid_search.return_value = []
         pipeline = SearchPipeline(self.engine, self.provider)
 
         results = pipeline.search("nonexistent", top_k=5)
@@ -245,7 +257,7 @@ class TestSearchPipeline(unittest.TestCase):
         })
         pipeline.search("test", top_k=5)
         # Without reranker, recall_count = top_k (not multiplied)
-        call_kwargs = self.engine.search_functions.call_args.kwargs
+        call_kwargs = self.engine.hybrid_search.call_args.kwargs
         self.assertEqual(call_kwargs["top_k"], 5)
 
 
@@ -339,6 +351,7 @@ class MockZvecModule:
         return coll
 
 
+@patch.dict(sys.modules, {"zvec.extension": None, "sentence_transformers": None})
 class TestBridgeEmbeddingActions(unittest.TestCase):
     """Test bridge init_embedding and embed actions."""
 

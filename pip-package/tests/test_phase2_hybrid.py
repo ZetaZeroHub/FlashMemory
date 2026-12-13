@@ -113,9 +113,18 @@ class TestHybridSearchFunctions(unittest.TestCase):
 
     @patch("os.path.exists", return_value=False)
     @patch("os.makedirs")
+    def test_empty_collection_does_not_query(self, mock_makedirs, mock_exists):
+        self.engine.init_func_collection()
+        self.assertEqual(self.engine.hybrid_search([0.1] * 384), [])
+        self.assertEqual(self.engine.search_functions([0.1] * 384), [])
+        self.engine.func_collection.query.assert_not_called()
+
+    @patch("os.path.exists", return_value=False)
+    @patch("os.makedirs")
     def test_hybrid_search_dense_only(self, mock_makedirs, mock_exists):
         """Test hybrid search with dense vector only (no sparse)"""
         self.engine.init_func_collection()
+        self.engine.func_collection.stats = {"doc_count": 1}
         mock_doc = MagicMock()
         mock_doc.id = "func_1"
         mock_doc.score = 0.92
@@ -138,13 +147,15 @@ class TestHybridSearchFunctions(unittest.TestCase):
     def test_hybrid_search_dense_and_sparse(self, mock_makedirs, mock_exists):
         """Test hybrid search with both dense and sparse vectors"""
         self.engine.init_func_collection()
+        self.engine.func_collection.stats = {"doc_count": 1}
         self.engine.func_collection.query.return_value = []
 
-        results = self.engine.hybrid_search(
-            dense_vector=[0.1] * 384,
-            sparse_vector={"hello": 0.5, "world": 0.3},
-            top_k=10,
-        )
+        with patch.object(self.engine, "_create_fusion_reranker", return_value="rrf"):
+            results = self.engine.hybrid_search(
+                dense_vector=[0.1] * 384,
+                sparse_vector={"hello": 0.5, "world": 0.3},
+                top_k=10,
+            )
 
         call_args = self.engine.func_collection.query.call_args
         # Should have 2 vector queries (dense + sparse)
@@ -155,6 +166,7 @@ class TestHybridSearchFunctions(unittest.TestCase):
     def test_hybrid_search_with_filter(self, mock_makedirs, mock_exists):
         """Test hybrid search with scalar filter"""
         self.engine.init_func_collection()
+        self.engine.func_collection.stats = {"doc_count": 1}
         self.engine.func_collection.query.return_value = []
 
         self.engine.hybrid_search(
@@ -171,6 +183,7 @@ class TestHybridSearchFunctions(unittest.TestCase):
     def test_hybrid_search_rrf_disabled(self, mock_makedirs, mock_exists):
         """Test hybrid search with RRF disabled"""
         self.engine.init_func_collection()
+        self.engine.func_collection.stats = {"doc_count": 1}
         self.engine.func_collection.query.return_value = []
 
         self.engine.hybrid_search(
@@ -183,6 +196,8 @@ class TestHybridSearchFunctions(unittest.TestCase):
         call_args = self.engine.func_collection.query.call_args
         # Should NOT have reranker when RRF is disabled
         self.assertNotIn("reranker", call_args.kwargs)
+        self.assertEqual(len(call_args.kwargs["vectors"]), 1)
+        self.assertEqual(call_args.kwargs["vectors"][0].vector_name, "dense_embedding")
 
     def test_hybrid_search_without_init(self):
         """Test hybrid search before init raises error"""
@@ -233,7 +248,7 @@ class TestSparseVectorUpsert(unittest.TestCase):
         call_args = self.engine.func_collection.upsert.call_args
         doc = call_args.kwargs["docs"][0]
         self.assertIn("dense_embedding", doc.vectors)
-        self.assertNotIn("sparse_embedding", doc.vectors)
+        self.assertEqual(doc.vectors["sparse_embedding"], {})
 
     @patch("os.path.exists", return_value=False)
     @patch("os.makedirs")
@@ -255,7 +270,7 @@ class TestSparseVectorUpsert(unittest.TestCase):
         # First doc should have sparse
         self.assertIn("sparse_embedding", docs[0].vectors)
         # Second doc should NOT have sparse
-        self.assertNotIn("sparse_embedding", docs[1].vectors)
+        self.assertEqual(docs[1].vectors["sparse_embedding"], {})
         # Third doc should have sparse
         self.assertIn("sparse_embedding", docs[2].vectors)
 

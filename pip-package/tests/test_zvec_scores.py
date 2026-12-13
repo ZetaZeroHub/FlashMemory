@@ -29,6 +29,8 @@ def test_cosine_and_fusion_both_rank_higher_scores_first(tmp_path, monkeypatch):
             assert result[0].id.endswith("_1")
             assert result[0].score == pytest.approx(1.0)
             assert result[1].score == pytest.approx(0.0)
+        dense = engine.hybrid_search(query, {2: 1.0}, top_k=2, use_rrf=False)
+        assert dense[0].id == "func_1" and dense[0].score == pytest.approx(1.0)
         fused = engine.hybrid_search(query, {1: 1.0}, top_k=2)
         assert fused[0].id == "func_1"
         assert 0 < fused[1].score < fused[0].score < 0.1

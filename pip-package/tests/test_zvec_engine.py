@@ -143,9 +143,9 @@ class TestZvecEngineInit(unittest.TestCase):
         zvec = engine._ensure_zvec()
         self.assertIsNotNone(zvec)
 
+    @patch.dict(sys.modules, {"zvec": None})
     def test_zvec_not_installed_error(self):
         """Test proper error when zvec is not installed"""
-        del sys.modules["zvec"]
         engine = self.ZvecEngine("/tmp/test_zvec")
         engine._zvec = None
         with self.assertRaises(ImportError) as ctx:
@@ -226,6 +226,7 @@ class TestZvecEngineFuncCollection(unittest.TestCase):
     def test_search_functions(self, mock_makedirs, mock_exists):
         """Test function search"""
         self.engine.init_func_collection()
+        self.engine.func_collection.stats = {"doc_count": 1}
         # Mock search results
         mock_doc = MagicMock()
         mock_doc.id = "func_1"
@@ -242,6 +243,7 @@ class TestZvecEngineFuncCollection(unittest.TestCase):
     def test_search_functions_with_filter(self, mock_makedirs, mock_exists):
         """Test function search with scalar filter"""
         self.engine.init_func_collection()
+        self.engine.func_collection.stats = {"doc_count": 1}
         self.engine.func_collection.query.return_value = []
 
         self.engine.search_functions(

@@ -470,8 +470,11 @@ class ZvecEngine:
 
         zvec = self._ensure_zvec()
 
-        # Auto-generate BM25 sparse vector from query_text if no sparse_vector provided
-        if sparse_vector is None and query_text and collection_type == "functions":
+        # Zvec requires a reranker for multiple queries. Respect an explicit
+        # opt-out even when the default reranker type is "rrf".
+        if not use_rrf and reranker_type == "rrf":
+            sparse_vector = None
+        elif sparse_vector is None and query_text and collection_type == "functions":
             sparse_vector = self._generate_bm25_sparse(query_text, encoding_type="query")
 
         # Build multi-vector query
@@ -504,6 +507,10 @@ class ZvecEngine:
             )
             if fusion_reranker:
                 query_params["reranker"] = fusion_reranker
+            else:
+                logger.warning("Fusion unavailable, using the dense query only")
+                query_vectors = query_vectors[:1]
+                query_params["vectors"] = query_vectors
 
         if filter_expr:
             query_params["filter"] = filter_expr
@@ -621,7 +628,7 @@ class ZvecEngine:
                 reranker = WeightedReRanker(weights=weighted_params, topn=topn)
                 logger.info("WeightedReRanker enabled: weights=%s, topn=%d", weighted_params, topn)
                 return reranker
-            elif use_rrf or reranker_type == "rrf":
+            elif use_rrf and reranker_type == "rrf":
                 from zvec.extension import RrfReRanker
                 reranker = RrfReRanker(topn=topn)
                 logger.info("RRF reranker enabled, topn=%d", topn)
