@@ -93,6 +93,10 @@ type zvecResponse struct {
 func NewZvecWrapper(dimension int, collectionPath string, pythonPath string) (*ZvecWrapper, error) {
 	if pythonPath == "" {
 		pythonPath = "python3"
+	} else if _, err := exec.LookPath(pythonPath); err != nil {
+		// An invalid configured interpreter is not a missing Python dependency.
+		// Do not start provisioning a different one or disclose the local path.
+		return nil, errors.New("configured Zvec Python interpreter is not executable; check python_path or FM_PYTHON")
 	}
 
 	zw := &ZvecWrapper{
