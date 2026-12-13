@@ -28,6 +28,7 @@ type FaissManager struct {
 	// 必须等到 Free() 时一并释放，否则旧桥进程驻留持有 fcntl LOCK，
 	// 后续 search/check 永远拿不到锁。
 	allWrappers []index.FaissWrapper
+	afterFree   func()
 }
 
 var (
@@ -65,7 +66,7 @@ func InitFaissManager(projDir string, open bool, engine string) (fm *FaissManage
 		"server_url":   index.DefaultFaissServerURL,
 		"index_id":     projDir,
 	}
-	
+
 	cfg, _ := config.LoadConfig()
 	if engine == "zvec" {
 		opts["collection_path"] = filepath.Join(gitgo, "zvec_collections")
@@ -155,25 +156,39 @@ func (m *FaissManager) Free() {
 			logs.Warnf("Failed to stop Faiss service: %v", err)
 		}
 	}
+	if next := m.afterFree; next != nil {
+		m.afterFree = nil
+		next()
+	}
 }
 
 // Reset 清空内存中 Indexer 的 FaissWrapper，并删除磁盘上的 .faiss 文件
 func (m *FaissManager) Reset() error {
+	return m.resetWithFactory(config.GetEngine(), index.NewFaissWrapperByEngine)
+}
+
+// Zvec collections permit only one writer. Release the old bridge before opening
+// its replacement; preserve collection files if opening the replacement fails.
+func (m *FaissManager) resetWithFactory(engine string, factory func(string, int, ...map[string]interface{}) (index.FaissWrapper, error)) error {
 	ext := ".local"
 	if m.faissState {
 		ext = ".faiss"
 	}
-	// 1. 新建一个空的 FaissWrapper —— 必须按当前 engine 选择（faiss/zvec/local），
-	//    旧实现写死 NewFaissWrapper 让 zvec 模式 reset 时强行连 5533 报错。
-	engine := config.GetEngine()
-	newFw, fwErr := index.NewFaissWrapperByEngine(engine, m.Indexer.FaissIndex.Dimension(), m.opts)
+	dimension := m.Indexer.FaissIndex.Dimension()
+	if engine == "zvec" {
+		for _, wrapper := range m.allWrappers {
+			if wrapper != nil {
+				wrapper.Free()
+			}
+		}
+		m.allWrappers = nil
+		m.Indexer.FaissIndex = nil
+	}
+	newFw, fwErr := factory(engine, dimension, m.opts)
 	if fwErr != nil {
 		return fmt.Errorf("failed to create new FAISS wrapper during reset: %w", fwErr)
 	}
-	// 注意：这里不立即 Free 旧 wrapper，而是登记到 allWrappers，
-	// 等到 FaissManager.Free() 时统一释放。这样调用方能在 Reset 后继续
-	// 用 m.Indexer 访问任何引用过的 wrapper（理论上没必要，但保持现有语义），
-	// 同时杜绝旧桥进程在 Free 之前驻留持有 LOCK。
+	// Non-Zvec wrappers retain their existing deferred-release behavior.
 	m.Indexer.FaissIndex = newFw
 	m.allWrappers = append(m.allWrappers, newFw)
 	// 2. 删除磁盘文件

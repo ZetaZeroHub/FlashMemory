@@ -8,8 +8,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
+	"github.com/kinglegendzzh/flashmemory/cmd/common"
 	"github.com/kinglegendzzh/flashmemory/internal/anchor"
 	"github.com/kinglegendzzh/flashmemory/internal/index"
 	"github.com/kinglegendzzh/flashmemory/internal/utils"
@@ -53,9 +55,17 @@ type SearchEngine struct {
 	ProjDir      string
 	Keywords     []string
 	Module       bool
+	// KeywordFallback is set only for the last hybrid query that had to use SQLite alone.
+	KeywordFallback bool
 }
 
 var keywordCompletion = utils.DefaultModelCompletionWithModel
+var queryEmbeddings = utils.EmbeddingsList
+
+// KeywordFallbackMessage is shared by the CLI warning and the HTTP response.
+func KeywordFallbackMessage() string {
+	return common.I18n("向量服务不可用，已降级为关键词检索。", "Embeddings unavailable. Showing keyword results only.")
+}
 
 // Searcher encapsulates different search implementations.
 type Searcher struct {
@@ -69,6 +79,7 @@ func NewSearcher(engine *SearchEngine) *Searcher {
 
 // Query 根据SearchOptions的SearchMode调用相应的搜索策略
 func (se *SearchEngine) Query(query string, opts SearchOptions) ([]SearchResult, error) {
+	se.KeywordFallback = false
 	var results []SearchResult
 	var err error
 	if opts.SearchMode != "semantic" {
@@ -130,18 +141,26 @@ func (se *SearchEngine) Query(query string, opts SearchOptions) ([]SearchResult,
 // When the underlying engine is ZvecWrapper, it automatically uses hybrid search
 // with BM25 sparse vector generation from query text for improved ranking.
 func semanticSearch(se *SearchEngine, query string, opts SearchOptions) ([]SearchResult, error) {
-	var vector []float32
 	var queryText string // Original query text for BM25 sparse generation
 	if opts.SearchMode != "semantic" {
 		se.Keywords = append(se.Keywords, query)
 		logs.Infof("semanticSearch mixed semantic search: %s", se.Keywords)
 		queryText = strings.Join(se.Keywords, " ")
-		vector = SimpleEmbedding(queryText, se.Indexer.FaissIndex.Dimension())
 	} else {
 		logs.Infof("semanticSearch semantic search: %s", query)
 		queryText = query
-		vector = SimpleEmbedding(query, se.Indexer.FaissIndex.Dimension())
 	}
+
+	// Never score a query with an indexing placeholder. Provider errors can
+	// contain endpoint details, so expose only the actionable failure.
+	dim := se.Indexer.FaissIndex.Dimension()
+	vectors, err := queryEmbeddings([]string{queryText}, dim)
+	if err != nil || len(vectors) != 1 || !validQueryVector(vectors[0], dim) {
+		return nil, common.NewLLMResponseError(common.I18n(
+			"无法获取有效的查询向量，请检查向量服务或改用关键词检索。",
+			"No valid query embedding. Check the embedding service or use keyword search."))
+	}
+	vector := vectors[0]
 
 	// Search using vector index - prefer hybrid search with ZvecWrapper
 	var funcIDs []int
@@ -181,157 +200,158 @@ func semanticSearch(se *SearchEngine, query string, opts SearchOptions) ([]Searc
 	return results, nil
 }
 
-// keywordSearch performs a SQL LIKE-based search.
-func keywordSearch(se *SearchEngine, query string, opts SearchOptions) ([]SearchResult, error) {
-	// 3. 构造模糊匹配的 WHERE 子句
-	//    同时包含原始 query 和大模型给出的每个 keyword
-	var (
-		conditions []string
-		args       []interface{}
-	)
+// Rank before LIMIT. Only the field names and weights below enter the SQL
+// expression. Query text remains a bound literal, including '_' and '%'.
+type keywordField struct {
+	name   string
+	weight int
+}
 
-	// 把 query 也作为一个模糊匹配项
-	allTerms := append([]string{query}, se.Keywords...)
-	logs.Infof("All Terms: %v", allTerms)
-	for _, term := range allTerms {
-		pat := "%" + term + "%"
-		// 针对 name/package/description 三个字段都做 LIKE
-		conditions = append(conditions,
-			"name LIKE ?",
-			"package LIKE ?",
-			"description LIKE ?",
-		)
-		args = append(args, pat, pat, pat)
+func keywordScoreSQL(terms []string, fields []keywordField) (string, []any) {
+	var parts []string
+	var args []any
+	denominator := 0
+	for _, field := range fields {
+		for _, term := range terms {
+			parts = append(parts, fmt.Sprintf("CASE WHEN instr(lower(%s), lower(?)) > 0 THEN %d ELSE 0 END", field.name, field.weight))
+			args = append(args, term)
+			denominator += field.weight
+		}
 	}
+	return fmt.Sprintf("(%s) / %d.0", strings.Join(parts, " + "), denominator), args
+}
 
-	// LIMIT 参数
-	args = append(args, opts.Limit)
-
-	// 4. 动态拼接 SQL
-	sqlQuery := fmt.Sprintf(`
-        SELECT rowid, name, package, file, source, page, slide, description, start_line, end_line, function_type
-        FROM functions
-        WHERE %s
-        LIMIT ?`,
-		strings.Join(conditions, " OR "),
-	)
-
-	// 5. 执行查询
-	rows, err := se.Indexer.DB.Query(sqlQuery, args...)
+func keywordSearch(se *SearchEngine, query string, opts SearchOptions) ([]SearchResult, error) {
+	if opts.Limit <= 0 {
+		return nil, nil
+	}
+	var terms []string
+	seen := make(map[string]bool)
+	for _, term := range append([]string{query}, se.Keywords...) {
+		term = strings.TrimSpace(term)
+		key := strings.ToLower(term)
+		if term != "" && !seen[key] {
+			terms = append(terms, term)
+			seen[key] = true
+		}
+		// Bound expression depth even if a model returns a very long list.
+		if len(terms) == 128 {
+			break
+		}
+	}
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	// Preserve the existing name/package/description weights (3/2/1).
+	score, args := keywordScoreSQL(terms, []keywordField{{"name", 3}, {"package", 2}, {"description", 1}})
+	rows, err := se.Indexer.DB.Query(`
+		SELECT rowid, COALESCE(name, ''), COALESCE(package, ''), COALESCE(file, ''),
+		       COALESCE(source, ''), COALESCE(page, 0), COALESCE(slide, 0), COALESCE(description, ''),
+		       COALESCE(start_line, 0), COALESCE(end_line, 0), COALESCE(function_type, ''), `+score+` AS hit_score
+		FROM functions WHERE hit_score > 0 ORDER BY hit_score DESC, rowid LIMIT ?`, append(args, opts.Limit)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	// 6. 收集结果
 	var results []SearchResult
 	for rows.Next() {
 		var r SearchResult
 		var functionType string
-		if err := rows.Scan(
-			&r.ID, &r.Name, &r.Package, &r.File,
-			&r.Source, &r.Page, &r.Slide, &r.Description, &r.StartLine, &r.EndLine, &functionType,
-		); err != nil {
-			logs.Errorf("Row scan error: %v", err)
-			continue
+		if err := rows.Scan(&r.ID, &r.Name, &r.Package, &r.File, &r.Source, &r.Page, &r.Slide,
+			&r.Description, &r.StartLine, &r.EndLine, &functionType, &r.Score); err != nil {
+			return nil, err
 		}
 		r.Source = anchor.EffectiveSource(r.File, r.Source)
 		r.AnchorID = anchor.BuildID(r.Name, r.Package, functionType, r.File, r.Source, r.Page, r.Slide, r.StartLine, r.EndLine)
-
-		// 简单给一个固定分数，或者你也可以根据匹配次数累加
-		r.Score = 1
-
-		if opts.IncludeCode {
-			logs.Infof("Fetching code snippet: %s [%d:%d]", r.File, r.StartLine, r.EndLine)
-			if snippet, err := getCodeSnippet(r.File, r.StartLine, r.EndLine, se.ProjDir); err == nil {
-				r.CodeSnippet = snippet
-			}
-		}
-
 		results = append(results, r)
 	}
-
-	// 7. 查询 code_desc 表
-	// 为 code_desc 表构建类似的查询条件
-	var (
-		codeDescConditions []string
-		codeDescArgs       []interface{}
-	)
-
-	for _, term := range allTerms {
-		pat := "%" + term + "%"
-		// 针对 code_desc 表的 name/type/path/description 字段都做 LIKE
-		codeDescConditions = append(codeDescConditions,
-			"name LIKE ?",
-			"type LIKE ?",
-			"path LIKE ?",
-			"description LIKE ?",
-		)
-		codeDescArgs = append(codeDescArgs, pat, pat, pat, pat)
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
-	// LIMIT 参数
-	codeDescArgs = append(codeDescArgs, opts.Limit)
-
-	// 为 code_desc 表动态拼接 SQL
-	codeDescQuery := fmt.Sprintf(`
-        SELECT rowid, name, type, path, parent_path, description
-        FROM code_desc
-        WHERE %s
-        LIMIT ?`,
-		strings.Join(codeDescConditions, " OR "),
-	)
-
-	// 直接尝试查询 code_desc 表，如不存在则捕获错误
-	codeDescRows, err := se.Indexer.DB.Query(codeDescQuery, codeDescArgs...)
+	score, args = keywordScoreSQL(terms, []keywordField{{"name", 3}, {"type", 1}, {"path", 2}, {"description", 1}})
+	modules, err := se.Indexer.DB.Query(`
+		SELECT rowid, COALESCE(name, ''), COALESCE(type, ''), COALESCE(path, ''),
+		       COALESCE(parent_path, ''), COALESCE(description, ''), `+score+` AS hit_score
+		FROM code_desc WHERE hit_score > 0 ORDER BY hit_score DESC, rowid LIMIT ?`, append(args, opts.Limit)...)
 	if err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			logs.Infof("code_desc table not exists, skip.")
-		} else {
-			logs.Warnf("Querying code_desc table failed: %v", err)
+		// Older indexes may contain functions only.
+		if !strings.Contains(err.Error(), "no such table") {
+			return nil, err
 		}
 	} else {
-		logs.Infof("code_desc table exists, start search.")
-		defer codeDescRows.Close()
-		var count int
-		for codeDescRows.Next() {
+		defer modules.Close()
+		for modules.Next() {
 			var r SearchResult
-			var id int
-			var name, typ, path, parentPath, description string
-			if err := codeDescRows.Scan(&id, &name, &typ, &path, &parentPath, &description); err != nil {
-				logs.Errorf("Row scan error for code_desc: %v", err)
-				continue
+			if err := modules.Scan(&r.ID, &r.Name, &r.Type, &r.Path, &r.ParentPath, &r.Description, &r.Score); err != nil {
+				return nil, err
 			}
-
-			r.ID = id
-			r.Name = name
-			r.Type = typ
-			r.Path = path
-			r.ParentPath = parentPath
-			r.Description = description
-			// 简单给一个固定分数，与函数搜索结果相同
-			r.Score = 1
-
-			// 如果是文件类型且需要代码片段，则获取代码
-			if opts.IncludeCode && typ == "file" && path != "" {
-				logs.Infof("Fetching code snippet for module: %s", path)
-				if snippet, err := getCodeSnippet(path, 0, 0, se.ProjDir); err == nil {
-					r.CodeSnippet = snippet
-				}
-			}
-
 			results = append(results, r)
-			count++
 		}
-		logs.Infof("code_desc table searched count: %d", count)
+		if err := modules.Err(); err != nil {
+			return nil, err
+		}
 	}
 
+	results = topResults(results, opts.Limit)
+	if opts.IncludeCode {
+		for i := range results {
+			r := &results[i]
+			path := r.File
+			if r.Type == "file" {
+				path = r.Path
+			}
+			if path != "" {
+				r.CodeSnippet, _ = getCodeSnippet(path, r.StartLine, r.EndLine, se.ProjDir)
+			}
+		}
+	}
 	return results, nil
+}
+
+func topResults(results []SearchResult, limit int) []SearchResult {
+	if limit <= 0 {
+		return nil
+	}
+	sort.Slice(results, func(i, j int) bool {
+		a, b := results[i], results[j]
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if a.Type != b.Type {
+			return a.Type < b.Type
+		}
+		return a.ID < b.ID
+	})
+	return results[:min(len(results), limit)]
+}
+
+func validQueryVector(vector []float32, dim int) bool {
+	if len(vector) != dim {
+		return false
+	}
+	nonzero := false
+	for _, value := range vector {
+		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+			return false
+		}
+		nonzero = nonzero || value != 0
+	}
+	return nonzero
 }
 
 // hybridSearch combines semantic and keyword search results.
 func hybridSearch(se *SearchEngine, query string, opts SearchOptions) ([]SearchResult, error) {
 	semResults, err := semanticSearch(se, query, opts)
+	if common.IsLLMError(err) {
+		// Preserve SQLite's full scores and propagate any database failure.
+		rows, keywordErr := keywordSearch(se, query, opts)
+		if keywordErr == nil {
+			se.KeywordFallback = true
+			logs.Warnf("%s", KeywordFallbackMessage())
+		}
+		return rows, keywordErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -339,22 +359,27 @@ func hybridSearch(se *SearchEngine, query string, opts SearchOptions) ([]SearchR
 	if err != nil {
 		return nil, err
 	}
-	// 使用map去重（根据ID）
-	resultMap := make(map[int]SearchResult)
+	// functions and code_desc have independent rowid spaces.
+	type resultID struct {
+		module bool
+		id     int
+	}
+	resultMap := make(map[resultID]SearchResult)
 	// 语义搜索权重0.7，关键词搜索权重0.3
 	for _, res := range semResults {
-		resultMap[res.ID] = res
+		resultMap[resultID{se.Module, res.ID}] = res
 	}
 	for _, res := range kwResults {
-		if existing, ok := resultMap[res.ID]; ok {
+		key := resultID{res.Type != "", res.ID}
+		if existing, ok := resultMap[key]; ok {
 			// 如果两者都命中，则加权合并得分
 			combinedScore := 0.7*existing.Score + 0.3*res.Score
 			existing.Score = combinedScore
-			resultMap[res.ID] = existing
+			resultMap[key] = existing
 		} else {
 			// 只命中关键词的结果使用关键词权重
 			res.Score = 0.3 * res.Score
-			resultMap[res.ID] = res
+			resultMap[key] = res
 		}
 	}
 	// 转换map为slice
@@ -365,22 +390,10 @@ func hybridSearch(se *SearchEngine, query string, opts SearchOptions) ([]SearchR
 			results = append(results, res)
 		}
 	}
-	// 简单排序：分数从高到低
-	for i := 0; i < len(results); i++ {
-		for j := i + 1; j < len(results); j++ {
-			if results[j].Score > results[i].Score {
-				results[i], results[j] = results[j], results[i]
-			}
-		}
-	}
-	// 若结果数超过限制则截断
-	if len(results) > opts.Limit {
-		results = results[:opts.Limit]
-	}
-	return results, nil
+	return topResults(results, opts.Limit), nil
 }
 
-// SimpleEmbedding calls OllamaEmbedding to convert query text into an embedding vector.
+// SimpleEmbedding retains the indexer's offline fallback. Queries must not use it.
 func SimpleEmbedding(query string, dim int) []float32 {
 	embedding, err := utils.EmbeddingsList([]string{query}, dim)
 	if err != nil {
@@ -437,7 +450,9 @@ func dummyEmbedding(query string, dim int) []float32 {
 func fetchFunctionFromDB(db *sql.DB, id int, includeCode bool, projDir string) (SearchResult, error) {
 	var name, pkg, file, source, desc, functionType string
 	var startLine, endLine, page, slide int
-	err := db.QueryRow("SELECT name, package, file, source, page, slide, description, start_line, end_line, function_type FROM functions WHERE rowid = ?", id).
+	// Legacy code indexes have NULL provenance; leave stored rows untouched and
+	// let EffectiveSource fall back to the code file when no source was recorded.
+	err := db.QueryRow("SELECT name, package, file, COALESCE(source, ''), COALESCE(page, 0), COALESCE(slide, 0), description, start_line, end_line, function_type FROM functions WHERE rowid = ?", id).
 		Scan(&name, &pkg, &file, &source, &page, &slide, &desc, &startLine, &endLine, &functionType)
 	if err != nil {
 		return SearchResult{}, err
@@ -498,7 +513,22 @@ func getCodeSnippet(filePath string, startLine, endLine int, projDir string) (st
 		return "", nil
 	}
 
-	fullPath := filepath.Join(projDir, filePath)
+	root, err := filepath.EvalSymlinks(projDir)
+	if err != nil || !filepath.IsLocal(filePath) {
+		return "", nil
+	}
+	fullPath, err := filepath.EvalSymlinks(filepath.Join(root, filePath))
+	if err != nil {
+		return "", nil
+	}
+	rel, err := filepath.Rel(root, fullPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", nil
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", nil
+	}
 	data, err := os.ReadFile(fullPath)
 	if err != nil {
 		logs.Warnf("Failed to read file %s: %v, returning empty string", fullPath, err)

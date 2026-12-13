@@ -2,7 +2,7 @@
 
 - 更新时间：2026-05-05
 - 当前版本：v0.4.5（pip-package/pyproject.toml 为准）
-- 范围：`/Users/apple/Public/openProject/flashmemory/docs` 与 `/Users/apple/Public/openProject/flashmemory/deepmemory/docs`
+- 范围：`docs` 与 `../deepmemory/docs`
 - 目标：按"接口 / SPEC / 计划 / 指南 / 报告 / 论文 / 资产"统一分层，并给出可执行导航
 
 > **近期重大变动（2026-05-03 → 05-04，Zvec 桥进程可靠性硬化）**
@@ -17,24 +17,24 @@
 
 ### 1.1 总入口
 
-- [Superpowers Index](/Users/apple/Public/openProject/flashmemory/docs/superpowers/INDEX.md)
+- [Superpowers Index](superpowers/INDEX.md)
 
 ### 1.2 接口文档（Interfaces）
 
-- [HTTP API 深度分析](/Users/apple/Public/openProject/flashmemory/docs/interfaces/http_api_deep_analysis.md)
+- [HTTP API 深度分析](interfaces/http_api_deep_analysis.md)
 
 ### 1.3 规格与计划（Specs）
 
-- [FlashMemory 多模态层级化解析与依赖管理 Spec v0.1](/Users/apple/Public/openProject/flashmemory/docs/superpowers/specs/flashmemory/2026-04-29-flashmemory-multimodal-hierarchical-ingest-spec-v0.1.md)
+- [FlashMemory 多模态层级化解析与依赖管理 Spec v0.1](superpowers/specs/flashmemory/2026-04-29-flashmemory-multimodal-hierarchical-ingest-spec-v0.1.md)
 
 ### 1.4 使用指南（Guides）
 
-- [Release Guide](/Users/apple/Public/openProject/flashmemory/docs/guides/release_guide.md)
-- [zvec Integration Guide](/Users/apple/Public/openProject/flashmemory/docs/guides/zvec_integration_guide.md)
-- [zvec Integration Guide（中文）](/Users/apple/Public/openProject/flashmemory/docs/guides/zvec_integration_guide_cn.md)
-- [自定义高可用 Skill 完全教程](/Users/apple/Public/openProject/flashmemory/docs/guides/自定义高可用Skill完全教程.md)
-- [认知记忆主轴导读](/Users/apple/Public/openProject/flashmemory/docs/superpowers/guides/2026-04-23-memory-index-guide.md)
-- [多模态文档图谱 E2E 使用手册](/Users/apple/Public/openProject/flashmemory/docs/superpowers/guides/2026-04-29-flashmemory-multimodal-e2e-usage-guide.md)
+- [Release Guide](guides/release_guide.md)
+- [zvec Integration Guide](guides/zvec_integration_guide.md)
+- [zvec Integration Guide（中文）](guides/zvec_integration_guide_cn.md)
+- [自定义高可用 Skill 完全教程](guides/自定义高可用Skill完全教程.md)
+- [认知记忆主轴导读](superpowers/guides/2026-04-23-memory-index-guide.md)
+- [多模态文档图谱 E2E 使用手册](superpowers/guides/2026-04-29-flashmemory-multimodal-e2e-usage-guide.md)
 
 ### 1.5 AI 编程规范与提示词模板（AI Dev Spec）
 
@@ -74,7 +74,7 @@ docs/specs/<YYYYMMDD>-<feature-name>/
 
 ## 2. DeepMemory 文档集（`deepmemory/docs/`）
 
-- [DeepMemory Docs Index](/Users/apple/Public/openProject/flashmemory/deepmemory/docs/INDEX.md)
+- [DeepMemory Docs Index](../../deepmemory/docs/INDEX.md)
 
 ## 3. 状态判定规则（统一口径）
 

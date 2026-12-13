@@ -14,7 +14,7 @@ Usage:
     client = FlashMemoryClient(project_dir="/path/to/project")
     results = client.search("file upload handler", top_k=10)
     for r in results:
-        print(f"{r['name']} ({r['score']:.2f}): {r['description']}")
+        print(r["fields"]["func_name"], r["score"], r["fields"]["description"])
 """
 
 import os
@@ -22,6 +22,42 @@ import logging
 from typing import List, Dict, Optional, Any
 
 logger = logging.getLogger("flashmemory.client")
+
+
+def _function_fields(func_id: str, text: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a complete record for Zvec's non-nullable function schema."""
+    if not isinstance(func_id, str) or not func_id.strip() or not isinstance(text, str) or not text.strip():
+        raise ValueError("func_id and text must be non-empty strings")
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata must be an object")
+    fields = {
+        "func_name": func_id, "package": "", "file_path": "", "description": text,
+        "func_type": "function", "language": "", "start_line": 0, "end_line": 0,
+        "importance_score": 0.0,
+    }
+    for name, value in metadata.items():
+        if name not in fields:
+            raise ValueError("Unsupported function metadata field")
+        if name == "importance_score" and type(value) in (int, float):
+            value = float(value)
+        if type(value) is not type(fields[name]):
+            raise ValueError(f"Invalid metadata type for {name}")
+        fields[name] = value
+    return fields
+
+
+def _validate_search(query, top_k, search_type, language, package=None):
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be a non-empty string")
+    if type(top_k) is not int or top_k < 1:
+        raise ValueError("top_k must be a positive integer")
+    if search_type not in ("functions", "modules"):
+        raise ValueError("search_type must be functions or modules")
+    if search_type == "modules" and (language or package):
+        raise ValueError("language and package filters apply to functions only")
+    for value in (language, package):
+        if value is not None and (not isinstance(value, str) or any(c in value for c in '"\\\r\n\x00')):
+            raise ValueError("Invalid filter value")
 
 
 class FlashMemoryClient:
@@ -147,6 +183,7 @@ class FlashMemoryClient:
         Returns:
             List of result dicts with keys: id, score, fields (func_name, etc.)
         """
+        _validate_search(query, top_k, search_type, language, package)
         self._ensure_initialized()
 
         if language or package:
@@ -214,10 +251,11 @@ class FlashMemoryClient:
             text: Text to embed (description, signature, etc.)
             metadata: Scalar fields (func_name, package, file_path, etc.)
         """
+        fields = _function_fields(func_id, text, metadata)
         self._ensure_initialized()
         dense_vec = self._embedding.embed_dense(text)
         sparse_vec = self._embedding.embed_sparse(text)
-        self._engine.upsert_function(func_id, dense_vec, metadata, sparse_embedding=sparse_vec)
+        self._engine.upsert_function(func_id, dense_vec, fields, sparse_embedding=sparse_vec)
 
     def add_functions_batch(self, items: List[Dict[str, Any]]):
         """Batch add functions.
@@ -225,6 +263,9 @@ class FlashMemoryClient:
         Args:
             items: List of dicts with keys: func_id, text, metadata
         """
+        if not items:
+            return
+        fields = [_function_fields(item["func_id"], item["text"], item.get("metadata", {})) for item in items]
         self._ensure_initialized()
         texts = [item["text"] for item in items]
         dense_vecs = self._embedding.embed_dense_batch(texts)
@@ -232,9 +273,9 @@ class FlashMemoryClient:
         batch = []
         for i, item in enumerate(items):
             sparse_vec = self._embedding.embed_sparse(item["text"])
-            entry = (item["func_id"], dense_vecs[i], item.get("metadata", {}))
+            entry = (item["func_id"], dense_vecs[i], fields[i])
             if sparse_vec:
-                entry = (item["func_id"], dense_vecs[i], item.get("metadata", {}), sparse_vec)
+                entry += (sparse_vec,)
             batch.append(entry)
 
         self._engine.upsert_functions_batch(batch)
@@ -257,7 +298,9 @@ class FlashMemoryClient:
             "project_dir": self.project_dir,
             "engine_type": self.engine_type,
             "initialized": self._initialized,
-            "config": {k: v for k, v in self._config.items() if k != "api_key"},
+            "config": {k: self._config[k] for k in (
+                "dimension", "dense_provider", "sparse_provider", "enable_reranker", "collection_path"
+            )},
         }
         if self._initialized:
             info["engine_stats"] = self._engine.get_stats()
@@ -395,24 +438,32 @@ def handle_mcp_tool_call(
     Returns:
         Dict with tool execution results
     """
-    if client_cache is None:
-        client_cache = {}
-
     project_dir = arguments.get("project_dir", "")
-    if not project_dir:
-        return {"error": "project_dir is required"}
+    if not isinstance(project_dir, str) or not os.path.isabs(project_dir):
+        return {"error": "project_dir must be an absolute path"}
+    try:
+        if tool_name == "flashmemory_search":
+            _validate_search(arguments.get("query"), arguments.get("top_k", 10),
+                             arguments.get("search_type", "functions"), arguments.get("language"))
+        elif tool_name == "flashmemory_index":
+            _function_fields(arguments.get("func_id"), arguments.get("text"), arguments.get("metadata", {}))
+        elif tool_name != "flashmemory_info":
+            return {"error": "Unknown tool"}
+    except ValueError as exc:
+        return {"error": str(exc)}
 
-    # Get or create client for this project
-    if project_dir not in client_cache:
+    project_dir = os.path.normpath(project_dir)
+    client = client_cache.get(project_dir) if client_cache is not None else None
+    if client is None:
+        client = FlashMemoryClient(project_dir=project_dir)
         try:
-            client = FlashMemoryClient(project_dir=project_dir)
             client.initialize()
+        except Exception as exc:
+            client.close()
+            logger.error("MCP initialization failed (%s)", type(exc).__name__)
+            return {"error": "Cannot open the project index. Check Zvec dependencies and writer locks."}
+        if client_cache is not None:
             client_cache[project_dir] = client
-        except Exception as e:
-            logger.error("Failed to initialize client for %s: %s", project_dir, e)
-            return {"error": f"Failed to initialize: {e}"}
-
-    client = client_cache[project_dir]
 
     try:
         if tool_name == "flashmemory_search":
@@ -432,12 +483,10 @@ def handle_mcp_tool_call(
             )
             return {"status": "indexed", "func_id": arguments["func_id"]}
 
-        elif tool_name == "flashmemory_info":
-            return client.get_info()
-
-        else:
-            return {"error": f"Unknown tool: {tool_name}"}
-
-    except Exception as e:
-        logger.error("MCP tool call failed: %s(%s) -> %s", tool_name, arguments, e)
-        return {"error": str(e)}
+        return client.get_info()
+    except Exception as exc:
+        logger.error("MCP tool %s failed (%s)", tool_name, type(exc).__name__)
+        return {"error": f"{tool_name} failed ({type(exc).__name__})"}
+    finally:
+        if client_cache is None:
+            client.close()

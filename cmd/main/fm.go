@@ -40,6 +40,63 @@ func resolveSearchMode(query, searchMode string) (string, router.IntentDecision)
 	}
 }
 
+// Zvec persists a collection directory instead of a legacy index marker.
+func existingVectorPath(gitgoDir string, useZvec, useFaiss bool) (string, bool) {
+	if useZvec {
+		root := filepath.Join(gitgoDir, "zvec_collections")
+		info, err := os.Stat(filepath.Join(root, "functions"))
+		return root, err == nil && info.IsDir()
+	}
+	paths := []string{"code_index.faiss"}
+	if !useFaiss {
+		paths = append([]string{"code_index.local"}, paths...)
+	}
+	for _, name := range paths {
+		path := filepath.Join(gitgoDir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+func needsFullScan(hasIndex, incremental, force bool) bool {
+	return force || (!hasIndex && !incremental)
+}
+
+func selectedPath(project, relative string) (string, error) {
+	invalid := fmt.Errorf("%s", common.I18n("索引目标必须在项目目录内", "The index target must be inside the project"))
+	if !filepath.IsLocal(relative) {
+		return "", invalid
+	}
+	root, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(project, relative)
+	actual, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, actual)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", invalid
+	}
+	return target, nil
+}
+
+func coreSearchOptions(useZvec bool, mode string, limit int, includeCode bool, keywordModel string) search.SearchOptions {
+	minScore := float32(0.1)
+	if useZvec {
+		// Match the HTTP search path. Valid RRF scores are often below 0.1.
+		minScore = 0
+	}
+	return search.SearchOptions{
+		Limit: limit, IncludeCode: includeCode, MinScore: minScore,
+		SearchMode: mode, KeywordModel: keywordModel,
+	}
+}
+
 func main() {
 	// 提前嗅探 lang 参数，以便在定义 flag 时能判断语言
 	for i, arg := range os.Args {
@@ -73,6 +130,8 @@ func main() {
 	commitHash := flag.String("commit", "", i18nFlag("指定特定的commit hash进行索引", "Specify commit hash for indexing"))
 	branchName := flag.String("branch", "master", i18nFlag("指定分支名称", "Specify branch name"))
 	queryOnly := flag.Bool("query_only", false, i18nFlag("仅执行查询操作，跳过构建", "Execute query only, skip indexing"))
+	queryLimit := flag.Int("limit", 5, common.I18n("返回结果数量", "Number of results"))
+	includeCode := flag.Bool("include_code", false, common.I18n("结果中包含代码片段", "Include code snippets"))
 	onlyVectors := flag.Bool("only_vectors", false, i18nFlag("仅构建向量索引，跳过解析和LLM分析", "Only rebuild vector indexes, skipping parsing and LLM"))
 	faissServicePath := flag.String("faiss_path", "", i18nFlag("指定 FAISSService 目录绝对路径", "Specify FAISSService absolute path"))
 	filePath := flag.String("file", "", i18nFlag("定量更新的文件或文件夹", "Specify file or dir for partial update"))
@@ -80,6 +139,9 @@ func main() {
 	useFaiss := flag.Bool("use_faiss", false, i18nFlag("使用 Faiss 原生索引存储", "Use Faiss native index storage"))
 	engineType := flag.String("engine", "", i18nFlag("向量引擎类型: zvec, faiss", "Vector engine type: zvec, faiss"))
 	flag.Parse()
+	if *queryLimit <= 0 {
+		log.Fatal(common.I18n("返回结果数量必须大于零", "The result limit must be positive"))
+	}
 
 	if *ingestPath != "" {
 		if *filePath != "" {
@@ -89,6 +151,10 @@ func main() {
 		log.Printf("Ingest mode enabled, target: %s", *filePath)
 	}
 
+	cfg, cfgErr := config.LoadConfig()
+	if cfgErr != nil {
+		log.Fatalf("%s: %v", common.I18n("读取配置失败", "Failed to load configuration"), cfgErr)
+	}
 	if *engineType == "" {
 		*engineType = config.GetEngine()
 	}
@@ -101,10 +167,6 @@ func main() {
 
 	// 获取FAISSService目录的路径
 	var faissServiceDir string
-	ext := ".local"
-	if *useFaiss {
-		ext = ".faiss"
-	}
 
 	// Zvec 模式下跳过 FAISS 服务启动
 	if !useZvec {
@@ -209,7 +271,7 @@ func main() {
 
 	// 索引文件路径
 	indexDBPath := filepath.Join(gitgoDir, "code_index.db")
-	faissIndexPath := filepath.Join(gitgoDir, "code_index"+ext)
+	faissIndexPath, hasVectorIndex := existingVectorPath(gitgoDir, useZvec, *useFaiss)
 	//faissMetaPath := filepath.Join(gitgoDir, "code_index.faiss.meta")
 
 	// 检查是否为仅查询模式
@@ -221,8 +283,8 @@ func main() {
 		if _, err := os.Stat(indexDBPath); os.IsNotExist(err) {
 			log.Fatalf("错误：仅查询模式需要已有的索引文件，但索引数据库文件不存在。请先运行索引构建。")
 		}
-		if _, err := os.Stat(faissIndexPath); os.IsNotExist(err) {
-			log.Fatalf("错误：仅查询模式需要已有的索引文件，但Faiss索引文件不存在。请先运行索引构建。")
+		if !hasVectorIndex {
+			log.Fatal(common.I18n("未找到所选引擎的向量索引，请先构建索引。", "No vector index for the selected engine. Build an index first."))
 		}
 
 		// 如果没有提供查询参数，提示用户
@@ -245,19 +307,22 @@ func main() {
 			log.Fatalf("获取gitgo目录绝对路径失败: %v", err)
 		}
 
-		cfg, _ := config.LoadConfig()
 		dim := config.ResolveVectorDim(*engineType, cfg)
 
 		// 创建FaissWrapper，传入存储路径选项
 		faissOptions := map[string]interface{}{
-			"storage_path": absGitgoDir,
-			"server_url":   index.DefaultFaissServerURL,
-			"index_id":     projDir,
-			"python_path":  cfg.ZvecConfig.PythonPath,
+			"storage_path":    absGitgoDir,
+			"server_url":      index.DefaultFaissServerURL,
+			"index_id":        *projDir,
+			"collection_path": filepath.Join(absGitgoDir, "zvec_collections"),
+			"python_path":     cfg.ZvecConfig.PythonPath,
 		}
 		faissWrapper, fwErr := index.NewFaissWrapperByEngine(*engineType, dim, faissOptions)
 		if fwErr != nil {
 			log.Fatalf("Failed to initialize vector engine: %v", fwErr)
+		}
+		if useZvec {
+			defer faissWrapper.Free()
 		}
 		idx := &index.Indexer{DB: db, FaissIndex: faissWrapper}
 
@@ -278,25 +343,26 @@ func main() {
 			Query:      *query,
 			Intent:     routeDecision.Intent,
 			SearchMode: resolvedSearchMode,
-			Limit:      5,
+			Limit:      *queryLimit,
 		})
-		opts := search.SearchOptions{
-			Limit:        5,
-			MinScore:     0.1,
-			IncludeCode:  false,
-			SearchMode:   resolvedSearchMode,
-			KeywordModel: llmDecision.ModelID,
-		}
+		opts := coreSearchOptions(useZvec, resolvedSearchMode, *queryLimit, *includeCode, llmDecision.ModelID)
 
 		// SearchEngine，传入索引器
 		engine := &search.SearchEngine{
 			Indexer:      idx,
+			ProjDir:      *projDir,
 			Descriptions: make(map[int]string),
 		}
 
 		fmt.Println()
 		fmt.Printf("查找: %s (模式: %s, 意图: %s, 模型: %s)\n", *query, opts.SearchMode, routeDecision.Intent, llmDecision.ModelID)
-		results, _ := engine.Query(*query, opts)
+		results, queryErr := engine.Query(*query, opts)
+		if queryErr != nil {
+			if useZvec {
+				faissWrapper.Free()
+			}
+			log.Fatalf("%s: %v", common.I18n("检索失败", "Search failed"), queryErr)
+		}
 
 		if len(results) == 0 {
 			fmt.Println("未找到相关结果")
@@ -323,7 +389,7 @@ func main() {
 	// 检查索引文件是否存在
 	dbExists := false
 	if _, err := os.Stat(indexDBPath); err == nil {
-		if _, err := os.Stat(faissIndexPath); err == nil {
+		if hasVectorIndex {
 			dbExists = true
 			log.Println("检测到现有索引文件，将进行增量更新")
 		}
@@ -335,7 +401,7 @@ func main() {
 		dbExists = false
 	}
 
-	if dbExists {
+	if dbExists && *filePath == "" && !*onlyVectors {
 		// 检查.git目录是否存在
 		gitDir := filepath.Join(*projDir, ".git")
 		if _, err := os.Stat(gitDir); err == nil {
@@ -579,7 +645,7 @@ func main() {
 		} else {
 			log.Println(".git目录不存在，无法获取变更信息，将进行全量索引")
 		}
-	} else {
+	} else if !dbExists {
 		log.Println("索引文件不存在或已指定强制全量索引，将进行全量索引")
 	}
 
@@ -602,7 +668,10 @@ func main() {
 	var files []string
 	if *filePath != "" {
 		log.Println("选择性更新模式：使用 -file 参数指定的文件/文件夹")
-		fullPath := filepath.Join(*projDir, *filePath)
+		fullPath, err := selectedPath(*projDir, *filePath)
+		if err != nil {
+			log.Fatal(err)
+		}
 		info, err := os.Stat(fullPath)
 		if err != nil {
 			log.Fatalf("无法访问指定的 -file 路径: %v", err)
@@ -625,14 +694,14 @@ func main() {
 					return nil
 				}
 				ext := filepath.Ext(path)
-				if utils.Contains(common.SupportedLanguages, ext) && !strings.HasSuffix(path, "__init__.py") {
+				if info.Mode().IsRegular() && utils.Contains(common.SupportedLanguages, ext) && !strings.HasSuffix(path, "__init__.py") {
 					// 删除该文件的旧索引记录
 					relPath, err := filepath.Rel(*projDir, path)
 					relPath = filepath.ToSlash(relPath)
 					if err != nil {
-						return fmt.Errorf("获取 %s 相对于 %s 的相对路径失败: %w", fullPath, projDir, err)
+						return fmt.Errorf(common.I18n("无法解析 %s 相对于 %s 的路径: %w", "Cannot resolve %s relative to %s: %w"), fullPath, *projDir, err)
 					}
-					n, err := db.Exec("DELETE FROM functions WHERE file like ?", relPath+"%")
+					n, err := db.Exec("DELETE FROM functions WHERE file = ?", relPath)
 					if err != nil {
 						log.Printf("删除文件 %s 的索引记录失败: %v", path, err)
 					} else {
@@ -647,13 +716,14 @@ func main() {
 			}
 		} else {
 			// 删除该文件的旧索引记录
-			n, err := db.Exec("DELETE FROM functions WHERE file like ?", *filePath+"%")
+			n, err := db.Exec("DELETE FROM functions WHERE file = ?", filepath.ToSlash(filepath.Clean(*filePath)))
 			if err != nil {
-				log.Printf("删除文件 %s 的索引记录失败: %v", filePath, err)
+				log.Printf(common.I18n("删除文件 %s 的索引记录失败: %v", "Failed to remove index records for %s: %v"), *filePath, err)
 			} else {
-				log.Printf("已删除文件 %s 的索引记录, %s", filePath, n)
+				removed, _ := n.RowsAffected()
+				log.Printf(common.I18n("已删除文件 %s 的 %d 条索引记录", "Removed index records for %s (%d)"), *filePath, removed)
 			}
-			files = append(files, *filePath)
+			files = append(files, fullPath)
 		}
 	} else if incrementalUpdate && len(filesToProcess) > 0 {
 		// 增量更新模式：只处理变更文件
@@ -671,7 +741,7 @@ func main() {
 				}
 			}
 		}
-	} else if *forceFullIndex {
+	} else if !*onlyVectors && needsFullScan(dbExists, incrementalUpdate, *forceFullIndex) {
 		// 全量索引模式：遍历整个项目目录
 		log.Println("全量索引模式：遍历整个项目目录")
 		err := filepath.Walk(*projDir, func(path string, info os.FileInfo, walkErr error) error {
@@ -688,7 +758,7 @@ func main() {
 			}
 			// 仅考虑特定的文件扩展名
 			ext := filepath.Ext(path)
-			if utils.Contains(common.SupportedLanguages, ext) && !strings.HasSuffix(path, "__init__.py") {
+			if info.Mode().IsRegular() && utils.Contains(common.SupportedLanguages, ext) && !strings.HasSuffix(path, "__init__.py") {
 				files = append(files, path)
 			}
 			return nil
@@ -775,7 +845,6 @@ func main() {
 	}
 
 	// 根据引擎类型创建向量索引
-	cfg, _ := config.LoadConfig()
 	var faissIdx index.FaissWrapper
 	if useZvec {
 		// 使用 Zvec 引擎 (subprocess stdin/stdout 模式)
@@ -787,6 +856,7 @@ func main() {
 		if zvecErr != nil {
 			log.Fatalf("Failed to create Zvec engine: %v", zvecErr)
 		}
+		defer faissIdx.Free()
 	} else {
 		// 使用原有 FAISS 引擎
 		faissOptions := map[string]interface{}{
@@ -898,25 +968,26 @@ func main() {
 			Query:      *query,
 			Intent:     routeDecision.Intent,
 			SearchMode: resolvedSearchMode,
-			Limit:      5,
+			Limit:      *queryLimit,
 		})
-		opts := search.SearchOptions{
-			Limit:        5,
-			MinScore:     0.1, // 根据实际情况调整
-			IncludeCode:  false,
-			SearchMode:   resolvedSearchMode,
-			KeywordModel: llmDecision.ModelID,
-		}
+		opts := coreSearchOptions(useZvec, resolvedSearchMode, *queryLimit, *includeCode, llmDecision.ModelID)
 
 		// SearchEngine，传入索引器（idx 为 *index.Indexer）
 		engine := &search.SearchEngine{
 			Indexer:      idx,
+			ProjDir:      *projDir,
 			Descriptions: make(map[int]string), // 如果需要，也可以预加载描述信息
 		}
 
 		fmt.Println()
 		logs.Infof("查找: %s (模式: %s, 意图: %s, 模型: %s)\n", *query, opts.SearchMode, routeDecision.Intent, llmDecision.ModelID)
-		results, _ := engine.Query(*query, opts)
+		results, queryErr := engine.Query(*query, opts)
+		if queryErr != nil {
+			if useZvec {
+				faissIdx.Free()
+			}
+			log.Fatalf("%s: %v", common.I18n("检索失败", "Search failed"), queryErr)
+		}
 
 		if len(results) == 0 {
 			logs.Infof("未找到相关结果")

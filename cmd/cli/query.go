@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 
 	"github.com/kinglegendzzh/flashmemory/cmd/common"
 	"github.com/spf13/cobra"
@@ -36,11 +37,22 @@ var queryCmd = &cobra.Command{
 	),
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if queryLimit <= 0 {
+			return fmt.Errorf("%s", common.I18n("返回结果数量必须大于零", "The result limit must be positive"))
+		}
 		if err := EnsureInit(); err != nil {
 			return err
 		}
 		return runQuery(args[0])
 	},
+}
+
+func coreQueryArguments(query, dir, mode string, limit int, includeCode bool) []string {
+	args := []string{"-dir", dir, "-query", query, "-query_only", "-search_mode", mode, "-limit", strconv.Itoa(limit)}
+	if includeCode {
+		args = append(args, "-include_code")
+	}
+	return args
 }
 
 func runQuery(queryStr string) error {
@@ -53,11 +65,7 @@ func runQuery(queryStr string) error {
 		))
 	}
 
-	var coreArgs []string
-	coreArgs = append(coreArgs, "-dir", queryDir)
-	coreArgs = append(coreArgs, "-query", queryStr)
-	coreArgs = append(coreArgs, "-query_only")
-	coreArgs = append(coreArgs, "-search_mode", querySearchMode)
+	coreArgs := coreQueryArguments(queryStr, queryDir, querySearchMode, queryLimit, queryIncludeCode)
 
 	if langFlag != "" {
 		coreArgs = append(coreArgs, "-lang", langFlag)

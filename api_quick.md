@@ -2,7 +2,7 @@
 curl -u root:root -X POST http://localhost:5532/api/index \
 -H 'Content-Type: application/json' \
 -d '{
-"project_dir": "/Users/apple/Public/openProject/flashmemory",
+"project_dir": ".",
 "relative_dir": "config"
 }'
 ```
@@ -11,7 +11,7 @@ curl -u root:root -X POST http://localhost:5532/api/index \
 curl -u root:root -X POST http://localhost:5532/api/index \
 -H 'Content-Type: application/json' \
 -d '{
-"project_dir": "/Users/apple/Public/openProject/flashmemory",
+"project_dir": ".",
 "relative_dir": "internal/utils"
 }'
 ```
@@ -20,7 +20,7 @@ curl -u root:root -X POST http://localhost:5532/api/index \
 curl -u root:root -X POST http://localhost:5532/api/search \
 -H 'Content-Type: application/json' \
 -d '{
-"project_dir": "/Users/apple/Public/openProject/flashmemory",
+"project_dir": ".",
 "query":       ""我要找一个判断文件是否隐藏的代码"",
 "search_mode": "hybrid",
 "limit":       3
@@ -32,6 +32,6 @@ curl -u root:root \
 -X POST http://localhost:5532/api/functions \
 -H 'Content-Type: application/json' \
 -d '{
-"project_dir":  "/Users/apple/Public/openProject/flashmemory"
+"project_dir":  "."
 }'
 ```

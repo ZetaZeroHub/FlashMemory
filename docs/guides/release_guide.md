@@ -22,7 +22,7 @@
 这是最重要的一步，它将触发所有的跨平台二进制文件和 FAISSService 的编译和打包。我们在 GitHub Actions 中配置了当推送带 `v` 前缀的标签时自动执行流水线。
 
 ```bash
-cd /Users/apple/Public/openProject/flashmemory
+FLASHMEMORY_DIR="$(git rev-parse --show-toplevel)" && cd "$FLASHMEMORY_DIR"
 
 # 提交你所有的代码更改
 git add .
@@ -66,7 +66,7 @@ done
 ```bash
 # （假设你克隆的 homebrew tap 仓库在一个固定的地方比如 /tmp/homebrew-flashmemory）
 cd /tmp/homebrew-flashmemory
-cp /Users/apple/Public/openProject/flashmemory/homebrew/Formula/flashmemory.rb Formula/
+cp "$FLASHMEMORY_DIR/homebrew/Formula/flashmemory.rb" Formula/
 git add .
 git commit -m "update formula to v0.1.2"
 git push origin main
@@ -80,7 +80,7 @@ git push origin main
 NPM 发布的包会在用户安装时，根据其操作系统自动前往 GitHub Releases 获取刚才第一步编译好的二进制文件。所以我们只需要升级包的版本号并在本地推上去。
 
 ```bash
-cd /Users/apple/Public/openProject/flashmemory/npm-package
+cd "$FLASHMEMORY_DIR/npm-package"
 
 # 修改 package.json 中的版本号
 # 将 "version": "0.1.2" 改为 "version": "0.1.2"
@@ -98,7 +98,7 @@ npm publish --access=public --registry=https://registry.npmjs.org/
 与 NPM 类似，Python 的 CLI 也会在首次运行时前往 GitHub Releases 获取最终二进制包。
 
 ```bash
-cd /Users/apple/Public/openProject/flashmemory/pip-package
+cd "$FLASHMEMORY_DIR/pip-package"
 
 # 记得安装 twine
 # pip3 install --upgrade build twine

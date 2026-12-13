@@ -106,7 +106,8 @@ jobs:
           CGO_ENABLED: 1
           CC: ${{ matrix.cc }}
         run: |
-          go build -trimpath -ldflags='-s -w -X github.com/kinglegendzzh/flashmemory/cmd/cli.Version=${{ github.ref_name }}' \
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          go build -trimpath -ldflags="-s -w -X github.com/kinglegendzzh/flashmemory/cmd/cli.Version=${VERSION}" \
             -o fm${{ matrix.ext }} cmd/fm/main.go
 
       - name: Package release archive
@@ -120,20 +121,10 @@ jobs:
           cp fm_core${{ matrix.ext }} "${DIR_NAME}/"
           cp fm_http${{ matrix.ext }} "${DIR_NAME}/"
 
-          # Copy FAISSService (exclude .env virtual env dir)
-          # Prefer cmd/app/FAISSService, fallback to cmd/main/FAISSService
-          if [ -d "cmd/app/FAISSService" ]; then
-            rsync -a --exclude='.env' --exclude='__pycache__' \
-              cmd/app/FAISSService/ "${DIR_NAME}/FAISSService/"
-          elif [ -d "cmd/main/FAISSService" ]; then
-            rsync -a --exclude='.env' --exclude='__pycache__' \
-              cmd/main/FAISSService/ "${DIR_NAME}/FAISSService/"
-          fi
-
-          # Copy default config template
-          if [ -f "fm.yaml" ]; then
-            cp fm.yaml "${DIR_NAME}/fm.yaml.example"
-          fi
+          # Package only runtime files. Never sweep service data or local configuration.
+          mkdir -p "${DIR_NAME}/FAISSService" "${DIR_NAME}/skills/flashmemory-index-retrieval"
+          cp cmd/main/FAISSService/faiss_server.py "${DIR_NAME}/FAISSService/"
+          cp skills/flashmemory-index-retrieval/SKILL.md "${DIR_NAME}/skills/flashmemory-index-retrieval/"
 
           # Create archive
           if [ "${{ matrix.archive }}" = "zip" ]; then

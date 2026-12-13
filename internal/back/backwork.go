@@ -378,7 +378,7 @@ func DeleteSomeIndex(projDir string, subPath string) error {
 		if err != nil {
 			logs.Warnf("Failed to get the number of deleted rows: %v", err)
 		} else {
-			logs.Infof("Successfully deleted %d index records for subpath '%s'", pattern, rowsAffected)
+			logs.Infof("Successfully deleted %d index records for subpath '%s'", rowsAffected, pattern)
 		}
 
 		// todo 删除externals和calls
@@ -426,7 +426,7 @@ func DeleteSomeModuleDesc(projDir string, subPath string) error {
 		if err != nil {
 			logs.Warnf("Failed to get the number of deleted rows: %v", err)
 		} else {
-			logs.Infof("Successfully deleted %d index records for subpath '%s'", subPath, rowsAffected)
+			logs.Infof("Successfully deleted %d index records for subpath '%s'", rowsAffected, subPath)
 		}
 	}
 	return nil
@@ -1129,7 +1129,7 @@ func indexCodeWithManager(fm *FaissManager, projDir, branchName, commitHash stri
 			log.Printf("Module analysis database connection test failed: %v", err)
 		} else {
 			// 使用新的数据库连接进行后台分析
-			go func(results []analyzer.LLMAnalysisResult, moduleDB *sql.DB, projDir string, cfg *config.Config) {
+			runModules := func() {
 				defer moduleDB.Close() // 分析完成后关闭这个专用连接
 				log.Println("Module level analysis (file/directory level) in progress, running asynchronously in the background...")
 				// 默认不跳过LLM描述生成
@@ -1139,7 +1139,14 @@ func indexCodeWithManager(fm *FaissManager, projDir, branchName, commitHash stri
 				} else {
 					log.Println("Module level analysis completed")
 				}
-			}(results, moduleDB, projDir, cfg)
+			}
+			if config.GetEngine() == "zvec" {
+				// Register the module task only after the function bridge releases
+				// both collections. AnalyzeAllModules starts its own worker.
+				fm.afterFree = runModules
+			} else {
+				go runModules()
+			}
 		}
 	}
 
@@ -1184,6 +1191,7 @@ func indexCodeWithManager(fm *FaissManager, projDir, branchName, commitHash stri
 	err = idx.FaissIndex.SaveToFile(absGitgoDir + "/code_index" + ext)
 	if err != nil {
 		log.Printf("Failed to save Faiss index: %v", err)
+		return err
 	} else {
 		log.Println("Successfully saved Faiss index")
 

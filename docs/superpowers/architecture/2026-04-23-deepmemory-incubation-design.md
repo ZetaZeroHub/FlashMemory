@@ -3,7 +3,7 @@
 - 日期：2026-04-23
 - 状态：design draft
 - 关系：基于 `FlashMemory` 仓库内已有记忆研究包与 `DeepMemory` 孵化讨论整理而成
-- 目标目录：`/Users/apple/Public/openProject/flashmemory/deepmemory`
+- 目标目录：`deepmemory`
 
 ## 1. 项目定位
 

@@ -4,10 +4,10 @@
 
 **跨语言代码分析与语义搜索系统**
 
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.23.6+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev)
 [![Python](https://img.shields.io/badge/Python-3.8+-3776AB?style=flat&logo=python&logoColor=white)](https://python.org)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.4.5-blue?style=flat)]()
+[![Version](https://img.shields.io/badge/Version-0.4.6-blue?style=flat)]()
 
 [English README](README.md)
 
@@ -27,7 +27,7 @@ FlashMemory 通过 LLM 驱动的代码分析和向量搜索，为你的代码库
 - ⚡ **增量索引** — 基于 Git 的智能更新，仅重新索引变更文件
 - 🔌 **MCP 集成** — 通过 Model Context Protocol 向 AI Agent 暴露搜索工具
 - 🏎️ **Zvec 引擎** — 进程内向量数据库，无需外部服务
-- 🛡️ **桥进程自愈** — 三层 LOCK / corruption 恢复 + 优雅退出，子进程不再卡死整个 collection（详见 [可靠性](#%E5%8F%AF%E9%9D%A0%E6%80%A7)）
+- 🛡️ **索引保护** — Zvec 打开失败会有限重试并保留原有数据，详见[可靠性](#可靠性)。
 
 ---
 
@@ -35,16 +35,18 @@ FlashMemory 通过 LLM 驱动的代码分析和向量搜索，为你的代码库
 
 ```bash
 # 安装 Python SDK（含本地向量模型，推荐）
-pip install flashmemory[embedding]
+python -m pip install 'flashmemory[embedding]'
 
-# 基础安装（使用降级 embedding）
+# 基础 SDK 和 CLI 启动器。向量存储需要安装 zvec 扩展。
 pip install flashmemory
 
 # 全功能安装（含云端 Embedding）
-pip install flashmemory[full]
+python -m pip install 'flashmemory[full]'
 
 # 从源码编译 Go CLI
-go build -o fm cmd/main/fm.go
+go build -o fm cmd/fm/main.go
+go build -o fm_core cmd/main/fm.go
+go build -o fm_http cmd/app/fm_http.go
 ```
 
 ---
@@ -53,28 +55,17 @@ go build -o fm cmd/main/fm.go
 
 ### 命令行使用
 
+发布包中的 `fm` 提供子命令，`fm_core` 直接接收底层参数。先确认目标项目、模型配置和调用费用。索引会写入项目的 `.gitgo` 目录，关键词扩展也可能调用模型。首次运行启动器可能下载发布包或初始化配置。
+
 ```bash
-# 索引项目（推荐使用 Zvec 引擎，无需启动 FAISS 服务）
-fm -dir /path/to/project -engine zvec
-
-# 自然语言搜索
-fm -dir /path/to/project -engine zvec -query "文件上传处理"
-
-# 混合搜索模式（语义 + 关键词）
-fm -dir /path/to/project -query "认证鉴权" -search_mode hybrid
-
-# 增量索引（只更新变更文件）
-fm -dir /path/to/project
-
-# 指定文件/目录重新索引
-fm -dir /path/to/project -file src/handlers/
-
-# 强制全量索引
-fm -dir /path/to/project -force_full
-
-# 兼容传统 FAISS 模式（向后兼容）
-fm -dir /path/to/project
+fm version
+fm --engine zvec index /path/to/project
+fm --engine zvec query "文件上传处理" --dir /path/to/project --mode hybrid --limit 5
+fm --engine zvec index /path/to/project --file src/handlers/
+fm --engine zvec query "Upload" --dir /path/to/project --mode keyword --limit 3 --include-code
 ```
+
+[索引与检索验收 Skill](skills/flashmemory-index-retrieval/SKILL.md) 包含覆盖更新、重开和语言过滤的核验步骤。
 
 ### Python SDK
 
@@ -107,6 +98,8 @@ with FlashMemoryClient(project_dir="/path/to/project") as client:
 
 ### MCP 工具集成（AI Agent）
 
+用 `python -m pip install 'flashmemory[mcp,zvec]'` 安装依赖，再用 `fm-mcp` 或 `python -m flashmemory.mcp_server` 启动 stdio 服务。用 `FM_DEFAULT_PROJECT` 指定已存在的样例目录绝对路径，或逐次传入 `project_dir`。该服务写入单条函数向量，不会同步构建 Go 的 SQLite 索引。请使用独立目录。Go 服务的 `GET /api/tools/mcp` 返回另一份 HTTP 工具声明。
+
 ```python
 from flashmemory import get_mcp_tools, handle_mcp_tool_call
 
@@ -129,6 +122,8 @@ result = handle_mcp_tool_call(
     },
     client_cache=client_cache,
 )
+for client in client_cache.values():
+    client.close()
 ```
 
 ---
@@ -159,28 +154,24 @@ result = handle_mcp_tool_call(
 
 ## 可靠性
 
-Zvec 引擎依赖一个 Python 子进程(**bridge**)持有 RocksDB collection 的 fcntl LOCK 文件。最近一轮硬化让桥进程从端到端都具备崩溃安全性:
-
-- **生命周期**:`BuildIndex` / `IncrementalUpdate` 入口 `defer fm.Free()`;`FaissManager` 维护一份 `allWrappers` 列表,跟踪所有曾经持有过的 wrapper(包括 `Reset()` 偷换路径换出的旧 wrapper),`Free()` 时一并释放。索引完成后不再残留持锁的桥进程拖死后续 search。
-- **`zvec.open()` 三层自愈**:attempt 1 直接打开 → attempt 2 递归清理嵌套 LOCK 文件(RocksDB 子目录的 `idmap.0/LOCK`、`0/scalar.index.X.rocksdb/LOCK` 等)→ attempt 3 销毁并重建整个 collection。attempt 3 是破坏性操作,但只在错误信息命中 `lock` / `recovery` / `corrupt` / `manifest` / `segment` / `idmap` / `checksum` / `no such file` 这八类典型不可恢复状态时才触发——正是桥进程崩溃后会留下的状态集合。
-- **优雅退出**:`fm_http` 注册 SIGINT/SIGTERM handler,先调 `e.Shutdown(ctx, 30s)` 让所有 in-flight handler 的 defer 跑完(`fm.Free()` → 桥 SIGTERM → atexit flush+close),再调 `index.FreeAllActiveWrappers()` 兜底清理后台 goroutine 持有的 wrapper。RocksDB 不会再因为 `os.Exit(0)` 看到写半截的 segment。
-
-合在一起:`kill -9` 杀掉 `fm_http` 后下次启动也能从 attempt 3 重建恢复;正常 SIGINT 退出后零孤儿桥进程。
+Go 索引流程结束后释放 Zvec 桥进程。Python SDK 请用上下文管理器或显式调用 `close()`。同一项目只允许一个写入方。已有集合出现锁冲突或恢复错误时，SDK 最多尝试打开三次，失败后返回错误并保留原数据。先核对活动进程、目录和向量维度。不要手动删除 LOCK 或清空索引。
 
 ---
 
-## 命令行参数
+## fm_core 命令行参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `-dir` | `.` | 要索引的项目目录 |
 | `-query` | `""` | 自然语言查询（支持中英文） |
 | `-engine` | _(回退到 `fm.yaml` 中 `zvec_config.engine`，默认 `zvec`)_ | 向量引擎：`zvec`（推荐）或 `faiss` |
-| `-search_mode` | `semantic` | 搜索模式：`semantic` / `keyword` / `hybrid` |
+| `-search_mode` | `auto` | 搜索模式：`semantic` / `keyword` / `hybrid` |
 | `-force_full` | `false` | 强制全量索引，跳过增量检测 |
 | `-branch` | `master` | Git 分支名 |
 | `-commit` | `""` | 指定 commit hash |
 | `-file` | `""` | 指定索引的文件或子目录 |
+| `-limit` | `5` | 查询结果总数上限 |
+| `-include_code` | `false` | 显示项目内代码片段 |
 | `-query_only` | `false` | 仅查询模式，跳过索引构建 |
 
 ---

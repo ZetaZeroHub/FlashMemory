@@ -4,5 +4,5 @@
 
 当前主入口：
 
-- [Superpowers 文档索引](/Users/apple/Public/openProject/flashmemory/docs/superpowers/INDEX.md)
+- [Superpowers 文档索引](../INDEX.md)
 

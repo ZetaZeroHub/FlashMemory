@@ -124,80 +124,24 @@ class ZvecEngine:
         return any(frag in lower for frag in cls._RECOVERABLE_ERROR_FRAGMENTS)
 
     def _try_open_collection(self, zvec_module, path: str, force_new: bool, create_func):
-        """Open or create a zvec collection with LOCK conflict auto-recovery.
+        """Retry collection open without deleting locks or existing data.
 
-        Three-tier recovery:
-          attempt 1: open as-is
-          attempt 2: purge all nested LOCK files + retry open
-          attempt 3 (LAST RESORT): treat collection as corrupt, recreate from scratch
-
-        attempt 3 is destructive — the existing collection data is wiped. We only
-        reach it when attempts 1/2 fail with errors that belong to the
-        ``_RECOVERABLE_ERROR_FRAGMENTS`` set (LOCK contention, RocksDB internal
-        state corruption such as ``recovery idmap failed`` or missing LDB
-        segments). Without it, a user is permanently locked out of their
-        collection. The trade-off was made explicit at FM team request:
-        prefer recoverable-but-empty over forever-broken.
-
-        Exception types we catch:
-          - RuntimeError  — most RocksDB errors (Can't lock, recovery, ...)
-          - ValueError    — zvec 0.3.x wraps IOError as ValueError
-                            (e.g. "Failed to open local file '.../scalar.0.ipc'
-                            [errno 2] No such file or directory" after concurrent
-                            BuildIndex stomped the SST/IPC files)
-          - OSError       — defensive: low-level filesystem errors
-        Anything outside these classes (config error, dimension mismatch, etc.)
-        propagates up so we don't silently destroy data on unrelated bugs.
+        A lock may belong to an active indexer. Removing it or recreating the
+        collection would turn contention into data loss. Corruption is reported
+        to the caller for an explicit repair instead.
         """
         import time
-        import shutil
-        recoverable_excs = (RuntimeError, ValueError, OSError)
-        max_retries = 3
-        for attempt in range(max_retries):
+        for attempt in range(3):
             try:
                 if os.path.exists(path) and not force_new:
-                    logger.info("Opening existing collection: %s (attempt %d)", path, attempt + 1)
                     return zvec_module.open(path=path)
-                else:
-                    logger.info("Creating new collection: %s (attempt %d)", path, attempt + 1)
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    return create_func()
-            except recoverable_excs as e:
-                msg = str(e)
-                recoverable = self._is_recoverable_open_error(msg)
-
-                if not recoverable or attempt >= max_retries - 1:
-                    # Either non-recoverable, or we already burned attempt 3.
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                return create_func()
+            except (RuntimeError, ValueError, OSError) as error:
+                if not self._is_recoverable_open_error(str(error)) or attempt == 2:
                     raise
-
-                if attempt == 0:
-                    # Tier 1 → Tier 2: purge all nested LOCK files.
-                    logger.warning(
-                        "Recoverable open error on %s (attempt 1): %s — purging all nested LOCK files",
-                        path, msg,
-                    )
-                    removed = self._purge_stale_locks(path)
-                    logger.info("Purged %d stale LOCK files under %s", removed, path)
-                    time.sleep(0.1)  # let APFS/ext4 flush dirent updates
-                    continue
-
-                # attempt == 1: tier 2 failed too. Could be LOCK still wedged
-                # OR internal RocksDB state corruption (recovery idmap, missing
-                # LDB, broken MANIFEST). Either way, the only path forward is
-                # to wipe and recreate; force_new will be honored on next loop.
-                logger.error(
-                    "Open still failing after LOCK purge (attempt 2): %s. "
-                    "Treating collection at %s as corrupt and rebuilding from scratch. "
-                    "EXISTING DATA IN THIS COLLECTION WILL BE LOST.",
-                    msg, path,
-                )
-                try:
-                    shutil.rmtree(path, ignore_errors=True)
-                except Exception as rm_err:
-                    logger.warning("Failed to rmtree %s: %s — recreate may still fail", path, rm_err)
-                force_new = True
-                time.sleep(0.1)
-                continue
+                logger.warning("Collection open failed; preserving data at %s: %s", path, error)
+                time.sleep(0.1 * (attempt + 1))
 
     def init_func_collection(self, force_new: bool = False):
         """Create or open function-level Collection
@@ -442,6 +386,18 @@ class ZvecEngine:
             pass
         return False
 
+    @staticmethod
+    def _cosine_scores(results):
+        """Expose larger-is-better scores to the SDK and Go bridge.
+
+        A single dense query uses COSINE distance. RRF and weighted fusion
+        already produce relevance scores and must not be inverted.
+        """
+        for doc in results:
+            if doc.score is not None:
+                doc.score = 1.0 - doc.score
+        return results
+
     def search_functions(self, query_vector: list, top_k: int = 10,
                          filter_expr: str = None):
         """Search for similar function vectors
@@ -474,7 +430,7 @@ class ZvecEngine:
 
         results = self.func_collection.query(**query_params)
         logger.info("Function search returned %d results", len(results))
-        return results
+        return self._cosine_scores(results)
 
     def hybrid_search(self, dense_vector: list, sparse_vector: dict = None,
                       top_k: int = 10, filter_expr: str = None,
@@ -554,6 +510,8 @@ class ZvecEngine:
             logger.info("Hybrid search with filter: %s", filter_expr)
 
         results = collection.query(**query_params)
+        if len(query_vectors) == 1:
+            self._cosine_scores(results)
         logger.info("Hybrid search recall: %d candidates (actual_topk=%d)", len(results), actual_topk)
 
         # Stage 2: Cross-encoder reranking (if enabled)
@@ -589,7 +547,7 @@ class ZvecEngine:
 
         results = self.module_collection.query(**query_params)
         logger.info("Module search returned %d results", len(results))
-        return results
+        return self._cosine_scores(results)
 
     # --- AI Extension helper methods ---
 
@@ -606,6 +564,10 @@ class ZvecEngine:
         Returns:
             dict: Sparse vector {dimension_index: weight}
         """
+        # The built-in Chinese corpus can exceed small deployment memory limits.
+        # Dense retrieval remains available when sparse encoding is disabled.
+        if os.environ.get("FM_BM25_ENABLED", "true").lower() == "false":
+            return {}
         if not hasattr(self, '_bm25_cache'):
             self._bm25_cache = {}
 

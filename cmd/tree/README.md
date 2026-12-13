@@ -1,27 +1,11 @@
-```shell
-cd ~/Public/openProject
-go run flashmemory/cmd/tree/tree.go -lang go -file '/Users/apple/Public/openProject/flashmemory/internal/parser/tree_sitter_parser.go'
+# 查看语法树
+
+从仓库根目录选择与文件类型匹配的语言。以下命令仅解析本地示例文件。
+
+```sh
+go run ./cmd/tree -lang go -file ./cmd/fm/main.go
+go run ./cmd/tree -lang js -file ./npm-package/bin/run.js
+go run ./cmd/tree -lang py -file ./pip-package/flashmemory/client.py
 ```
 
-```shell
-cd ~/Public/openProject
-go run flashmemory/cmd/tree/tree.go -lang java -file '/Users/apple/Public/asiainfo/ideaProjects/migu-cpcnc-pricing-repository/migu_cpn/cpn-charge/charge-modules/charge-modules-external/src/main/java/com/asiainfo/external/facade/rest/service/impl/OrdResourceDtoCommonService.java'
-```
-
-
-```shell
-cd ~/Public/openProject
-go run flashmemory/cmd/tree/tree.go -lang cpp -file '/Users/apple/Public/openProject/flashmemory/internal/parser/testdata/test_samples.cpp'
-```
-
-
-```shell
-cd ~/Public/openProject
-go run flashmemory/cmd/tree/tree.go -lang js -file '/Users/apple/Public/openProject/flashmemory/internal/parser/testdata/test_samples.js'
-```
-
-
-```shell
-cd ~/Public/openProject
-go run flashmemory/cmd/tree/tree.go -lang py -file '/Users/apple/Public/openProject/flashmemory/internal/parser/testdata/test_samples.py'
-```
+也支持 `java` 和 `cpp`，请用 `-file` 指定相应源码路径。

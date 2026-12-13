@@ -4,10 +4,10 @@
 
 **Cross-language Code Analysis & Semantic Search System**
 
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.23.6+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev)
 [![Python](https://img.shields.io/badge/Python-3.8+-3776AB?style=flat&logo=python&logoColor=white)](https://python.org)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.4.5-blue?style=flat)]()
+[![Version](https://img.shields.io/badge/Version-0.4.6-blue?style=flat)]()
 
 [中文文档](README_CN.md)
 
@@ -27,7 +27,7 @@ FlashMemory indexes your codebase using LLM-powered analysis and vector search, 
 - ⚡ **Incremental Index** — Git-aware updates, only re-index changed files
 - 🔌 **MCP Integration** — Expose search tools to AI agents via Model Context Protocol
 - 🏎️ **Zvec Engine** — In-process vector database, no external service required
-- 🛡️ **Self-healing Bridge** — 3-tier LOCK/corruption recovery + graceful shutdown ensures the Zvec subprocess never wedges your collection (see [Reliability](#reliability))
+- 🛡️ **Index protection** — Zvec retries transient open failures and preserves existing data. See [Reliability](#reliability).
 
 ---
 
@@ -35,53 +35,38 @@ FlashMemory indexes your codebase using LLM-powered analysis and vector search, 
 
 ```bash
 # Python SDK with local embedding (recommended)
-pip install flashmemory[embedding]
+python -m pip install 'flashmemory[embedding]'
 
-# Basic install (fallback embedding)
+# Base SDK and CLI launcher. Install the Zvec extra for vector storage.
 pip install flashmemory
 
 # Full install with cloud embedding providers
-pip install flashmemory[full]
+python -m pip install 'flashmemory[full]'
 
 # Build Go CLI from source
-go build -o fm cmd/main/fm.go
+go build -o fm cmd/fm/main.go
+go build -o fm_core cmd/main/fm.go
+go build -o fm_http cmd/app/fm_http.go
 ```
 
 ---
 
 ## Quick Start
 
-### CLI Usage
+### CLI usage
+
+Release archives ship the `fm` command and its `fm_core` executable. Confirm the target project, model settings and costs before running. Indexing writes to the project's `.gitgo` directory. Keyword expansion can call a model too. First use of the launcher may download a release or initialize configuration.
 
 ```bash
-# Index a project (Zvec engine, recommended — no FAISS service needed)
-fm -dir /path/to/project -engine zvec
-
-# Search with natural language
-fm -dir /path/to/project -engine zvec -query "file upload handler"
-
-# Hybrid search mode (semantic + keyword)
-fm -dir /path/to/project -query "authentication" -search_mode hybrid
-
-# Incremental update (only changed files)
-fm -dir /path/to/project
-
-# Index a specific directory
-fm -dir /path/to/project -file src/handlers/
-
-# Ingest documents into unified index (v0.2: md/markdown/txt/rst/pdf/pptx/docx)
-fm ingest docs/
-fm -dir /path/to/project -ingest docs/
-
-# Watch mode (polling)
-fm ingest docs/ --watch --watch-interval 5
-
-# Force full re-index
-fm -dir /path/to/project -force_full
-
-# Legacy FAISS mode (backward compatible)
-fm -dir /path/to/project
+fm version
+fm --engine zvec index /path/to/project
+fm --engine zvec query "file upload" --dir /path/to/project --mode hybrid --limit 5
+fm --engine zvec index /path/to/project --file src/handlers/
+fm --engine zvec query "Upload" --dir /path/to/project --mode keyword --limit 3 --include-code
+fm ingest docs/ --dir /path/to/project
 ```
+
+The [index and retrieval Skill](skills/flashmemory-index-retrieval/SKILL.md) covers updates, reopening an index and checking language filters.
 
 ### Python SDK
 
@@ -114,6 +99,8 @@ with FlashMemoryClient(project_dir="/path/to/project") as client:
 
 ### MCP Integration
 
+Install with `python -m pip install 'flashmemory[mcp,zvec]'` and start stdio with `fm-mcp` or `python -m flashmemory.mcp_server`. Set `FM_DEFAULT_PROJECT` to an existing absolute test directory, or pass `project_dir` per call. Use a separate directory because single-function vector writes do not populate the Go SQLite index. The Go service exposes its own tool declarations via `GET /api/tools/mcp`.
+
 ```python
 from flashmemory import get_mcp_tools, handle_mcp_tool_call
 
@@ -136,6 +123,8 @@ result = handle_mcp_tool_call(
     },
     client_cache=client_cache,
 )
+for client in client_cache.values():
+    client.close()
 ```
 
 ---
@@ -166,29 +155,25 @@ result = handle_mcp_tool_call(
 
 ## Reliability
 
-The Zvec engine relies on a Python subprocess (the **bridge**) holding fcntl LOCK files on RocksDB collections. Recent hardening makes the bridge crash-safe end-to-end:
-
-- **Lifecycle** — `BuildIndex` / `IncrementalUpdate` `defer fm.Free()`; `FaissManager` tracks every wrapper it ever owned (including `Reset()` swap-outs) and frees them all together. No more bridges left over after an index call holding the LOCK against the next search.
-- **3-tier auto-recovery on `zvec.open()`** — attempt 1 opens as-is, attempt 2 recursively purges nested LOCK files (RocksDB sub-locks at `idmap.0/LOCK`, `0/scalar.index.X.rocksdb/LOCK`), attempt 3 wipes and rebuilds the collection. attempt 3 is destructive but only fires on errors matching `lock` / `recovery` / `corrupt` / `manifest` / `segment` / `idmap` / `checksum` / `no such file` — exactly the unrecoverable states a crashed bridge can leave behind.
-- **Graceful shutdown** — `fm_http` registers a SIGINT/SIGTERM handler that calls `e.Shutdown(ctx, 30s)`, lets in-flight handler defers run (`fm.Free()` → bridge SIGTERM → atexit flush+close), then `index.FreeAllActiveWrappers()` mops up any wrappers held by background goroutines. RocksDB never sees a half-written segment from `os.Exit(0)`.
-
-The combined effect: even `kill -9` on `fm_http` is recoverable on the next start (attempt 3 rebuilds), and clean termination leaves zero orphan bridge processes.
+The Go indexer releases its Zvec bridge after indexing. Use a context manager or call `close()` on Python clients. Keep one writer per project. The SDK attempts to open an existing collection up to three times on lock or recovery failures and then reports the error, preserving the data. Check active writers, the project path and vector dimensions. Do not remove LOCK files or wipe the collection.
 
 ---
 
-## CLI Reference
+## fm_core CLI reference
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-dir` | `.` | Project directory to index |
 | `-query` | `""` | Natural language search query |
 | `-engine` | _(falls back to `zvec_config.engine` in `fm.yaml`, default `zvec`)_ | Vector engine: `zvec` (recommended) or `faiss` |
-| `-search_mode` | `semantic` | `semantic`, `keyword`, or `hybrid` |
+| `-search_mode` | `auto` | `semantic`, `keyword`, or `hybrid` |
 | `-force_full` | `false` | Force full re-index |
 | `-branch` | `master` | Git branch name |
 | `-commit` | `""` | Specific commit hash |
 | `-file` | `""` | Index specific file or directory |
 | `-ingest` | `""` | Ingest documents (`.md` `.markdown` `.txt` `.rst` `.pdf` `.pptx` `.docx`) |
+| `-limit` | `5` | Total number of results |
+| `-include_code` | `false` | Include snippets inside the project |
 | `-query_only` | `false` | Search only, skip indexing |
 
 ---

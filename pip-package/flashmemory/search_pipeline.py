@@ -134,8 +134,8 @@ class SearchPipeline:
         recall_count = top_k * recall_multiplier if should_rerank and self._reranker else top_k
 
         logger.info(
-            "Search pipeline: query='%s', top_k=%d, recall=%d, rerank=%s, filter=%s",
-            query[:50], top_k, recall_count, should_rerank, filter_expr,
+            "Search pipeline: top_k=%d, recall=%d, rerank=%s, filtered=%s",
+            top_k, recall_count, should_rerank, bool(filter_expr),
         )
 
         # ---- Stage 1: Recall ----

@@ -4,5 +4,5 @@
 
 当前主入口：
 
-- [FlashMemory 文档总目录](/Users/apple/Public/openProject/flashmemory/docs/INDEX.md)
+- [FlashMemory 文档总目录](../INDEX.md)
 

@@ -3,6 +3,7 @@ package cloud
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -39,16 +40,16 @@ func deadlineInfo(ctx context.Context) (string, time.Duration) {
 
 // 字典枚举
 var (
-	OPENAI   = "openai"
-	OLLAMA   = "ollama"
-	QWEN     = "qwen"
-	GITHAVE  = "githave"
-	ASIAINFO = "asiainfo"
+	OPENAI            = "openai"
+	OLLAMA            = "ollama"
+	QWEN              = "qwen"
+	GITHAVE           = "githave"
+	OPENAI_COMPATIBLE = "openai-compatible"
 )
 
 // resolveBaseURL picks OverrideURL when set, otherwise falls back to the
 // configured Url. Used by OpenAI-compatible providers so deployments can pin
-// a gateway (e.g. AsiaInfo aigw) without rewriting the original Url field.
+// a gateway without rewriting the original Url field.
 func resolveBaseURL(c *config.CloudModel) string {
 	if c.OverrideURL != "" {
 		return c.OverrideURL
@@ -106,9 +107,19 @@ func CreateANATemplate(ctx context.Context, prompts string, hasHis bool, history
 	return messages, nil
 }
 
+// Normalize the previous deployment-specific alias without publishing its
+// name or turning unknown providers into implicit network destinations.
+func chatProvider(name string) string {
+	const legacyAliasSHA256 = "005eda0de358b6293a5715d943f11bd81e6c722372d7c9125921784c43f7f550"
+	if name == OPENAI_COMPATIBLE || fmt.Sprintf("%x", sha256.Sum256([]byte(name))) == legacyAliasSHA256 {
+		return OPENAI
+	}
+	return name
+}
+
 func CreateChatModel(ctx context.Context, config *config.CloudModel) (model model.ChatModel, err error) {
 	_, remaining := deadlineInfo(ctx)
-	switch config.Type {
+	switch chatProvider(config.Type) {
 	case OPENAI:
 		modelConfig := openai.ChatModelConfig{
 			APIKey:  config.Api,
@@ -157,33 +168,17 @@ func CreateChatModel(ctx context.Context, config *config.CloudModel) (model mode
 		apiKey := config.Api
 		if common.HasToken() {
 			apiKey = common.GetCurrentToken()
-			logs.Infof("githave token: %s", common.GetCurrentToken())
+			logs.Infof("Using request-scoped GitHave authentication")
 		}
 		baseURL := resolveBaseURL(config)
 		if common.GetURL() != "" {
 			baseURL = common.GetURL()
-			logs.Infof("override githave url: %s", common.GetURL())
+			logs.Infof("Using request-scoped GitHave service URL")
 		}
 		modelConfig := openai.ChatModelConfig{
 			APIKey:  apiKey,
 			Model:   config.Model,
 			BaseURL: baseURL,
-		}
-		if remaining > 0 {
-			modelConfig.Timeout = remaining
-		} else {
-			modelConfig.Timeout = 120 * time.Second
-		}
-		if config.Temperature != 0 {
-			modelConfig.Temperature = &config.Temperature
-		}
-		cm, err := openai.NewChatModel(ctx, &modelConfig)
-		return cm, err
-	case ASIAINFO:
-		modelConfig := openai.ChatModelConfig{
-			APIKey:  config.Api,
-			Model:   config.Model,
-			BaseURL: resolveBaseURL(config),
 		}
 		if remaining > 0 {
 			modelConfig.Timeout = remaining
@@ -337,7 +332,7 @@ func KeywordInvoke(modelCfg *config.CloudModel, prompts *config.KeywordPrompts, 
 		logs.Errorf("create chat model failed: %v", err)
 		return "", err
 	}
-	logs.Infof("messages: %v", messages)
+	logs.Infof("Chat message count: %d", len(messages))
 	msg, err := Generate(ctx, cm, messages)
 	if err != nil {
 		logs.Errorf("generate failed: %v", err)
@@ -399,11 +394,11 @@ func GetEmbeddings(ctx context.Context, req api.EmbedRequest, config *config.Clo
 	url := resolveBaseURL(config)
 	if config.Type == GITHAVE {
 		if common.HasToken() {
-			logs.Infof("switch to GitHave AI, token: %s", common.GetCurrentToken())
+			logs.Infof("Using request-scoped GitHave authentication for embeddings")
 			apiKey = common.GetCurrentToken()
 		}
 		if common.GetURL() != "" {
-			logs.Infof("override githave url: %s", common.GetURL())
+			logs.Infof("Using request-scoped GitHave service URL")
 			url = common.GetURL()
 		}
 
@@ -415,7 +410,7 @@ func GetEmbeddings(ctx context.Context, req api.EmbedRequest, config *config.Clo
 	}
 
 	// 2. 构造 HTTP 请求
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/embeddings", bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(url, "/")+"/embeddings", bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create http request failed: %w", err)
 	}
@@ -512,7 +507,7 @@ func ParserInvoke(ctx context.Context, config *config.Config, code string) (stri
 			logs.Errorf("create ollama chat model failed: %v", err)
 			return "", err
 		}
-		logs.Infof("messages: %v", messages)
+		logs.Infof("Chat message count: %d", len(messages))
 		msg, err := Generate(ctx, cm, messages)
 		if err != nil {
 			logs.Errorf("generate failed: %v", err)
@@ -593,7 +588,7 @@ func FastFunction(cfg *config.Config, prompt string) (string, error) {
 			logs.Errorf("create ollama chat model failed: %v", err)
 			return "", err
 		}
-		logs.Infof("messages: %v", messages)
+		logs.Infof("Chat message count: %d", len(messages))
 		msg, err := Generate(ctx, cm, messages)
 		if err != nil {
 			logs.Errorf("generate failed: %v", err)

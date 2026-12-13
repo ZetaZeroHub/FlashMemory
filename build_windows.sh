@@ -15,7 +15,7 @@ export CGO_ENABLED=1
 
 # 检查是否指定了导出目录
 # EXPORT_DIR="$1"
-EXPORT_DIR="/Users/apple/Public/openProject/githave/bin"
+EXPORT_DIR="${EXPORT_DIR:-../githave/bin}"
 
 # 定义需要编译的 Go 文件列表
 files=("cmd/app/fm_http.go" "cmd/main/fm.go")

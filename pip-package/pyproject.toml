@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flashmemory"
-version = "0.4.5"
+version = "0.4.6"
 description = "FlashMemory - Cross-language code analysis and semantic search system"
 readme = "README.md"
 license = {text = "MIT"}
@@ -63,6 +63,7 @@ full = [
 ]
 mcp = [
     "mcp>=1.2.0,<2",
+    "zvec>=0.3.1",
 ]
 
 [project.urls]
@@ -72,6 +73,7 @@ Issues = "https://github.com/ZetaZeroHub/FlashMemory/issues"
 
 [project.scripts]
 fm = "flashmemory.cli:main_fm"
+fm-mcp = "flashmemory.mcp_server:main"
 fm_http = "flashmemory.cli:main_fm_http"
 zvec_bridge = "flashmemory.zvec_bridge:main"
 

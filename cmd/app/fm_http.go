@@ -116,7 +116,7 @@ func main() {
 	}
 	if finalToken != "" {
 		common.SetEnvToken(finalToken)
-		logs.Infof("API Token initialized: %s", finalToken)
+		logs.Infof("API Token initialized")
 	}
 
 	finalURL := apiURL
@@ -125,7 +125,7 @@ func main() {
 	}
 	if finalURL != "" {
 		common.SetURL(finalURL)
-		logs.Infof("API URL initialized: %s", finalURL)
+		logs.Infof("API URL initialized")
 	}
 
 	finalModel := apiModel
@@ -134,7 +134,7 @@ func main() {
 	}
 	if finalModel != "" {
 		common.SetModel(finalModel)
-		logs.Infof("API Model initialized: %s", finalModel)
+		logs.Infof("API Model initialized")
 	}
 
 	// 更新全局变量以供认证中间件使用
@@ -1558,12 +1558,14 @@ func searchHandler() echo.HandlerFunc {
 		ParentPath  string  `json:"parent_path"`
 	}
 	type ResData struct {
-		FuncRes  []FuncRes             `json:"func_res"`
-		Tags     []string              `json:"tags"`
-		Funcs    []FuncRes             `json:"funcs"`
-		Modules  []FuncRes             `json:"modules"`
-		Route    router.IntentDecision `json:"route,omitempty"`
-		LLMRoute llm.RouteDecision     `json:"llm_route,omitempty"`
+		Degraded      bool                  `json:"degraded,omitempty"`
+		EffectiveMode string                `json:"effective_mode"`
+		FuncRes       []FuncRes             `json:"func_res"`
+		Tags          []string              `json:"tags"`
+		Funcs         []FuncRes             `json:"funcs"`
+		Modules       []FuncRes             `json:"modules"`
+		Route         router.IntentDecision `json:"route,omitempty"`
+		LLMRoute      llm.RouteDecision     `json:"llm_route,omitempty"`
 	}
 
 	return func(c echo.Context) error {
@@ -1776,6 +1778,7 @@ func searchHandler() echo.HandlerFunc {
 		const maxPerFile = 3
 		results = rebalanceTopKPerFile(results, maxPerFile)
 
+		degraded := engine.KeywordFallback
 		var data []FuncRes
 		for _, r := range results {
 			funcRes := FuncRes{
@@ -1794,7 +1797,11 @@ func searchHandler() echo.HandlerFunc {
 				ParentPath:  r.ParentPath,
 			}
 			data = append(data, funcRes)
-			Funcs = append(Funcs, funcRes)
+			if degraded && r.Type != "" {
+				Modules = append(Modules, funcRes)
+			} else {
+				Funcs = append(Funcs, funcRes)
+			}
 		}
 		var keywords []string
 		keywords = append(keywords, engine.Keywords...)
@@ -1810,9 +1817,10 @@ func searchHandler() echo.HandlerFunc {
 		}
 
 		var faissModuleIndex index.FaissWrapper
-		if config.GetEngine() == "zvec" {
+		// SQLite fallback already searched both functions and modules.
+		if !degraded && config.GetEngine() == "zvec" {
 			faissModuleIndex = idx.FaissIndex
-		} else {
+		} else if !degraded {
 			var moduleErr error
 			faissModuleIndex, moduleErr = index.NewFaissWrapperByEngine(req.Engine, dim, faissModuleOptions)
 			if moduleErr != nil {
@@ -1897,6 +1905,11 @@ func searchHandler() echo.HandlerFunc {
 				if err != nil {
 					return c.JSON(http.StatusOK, Response{Code: 1, Message: "搜索失败"})
 				}
+				if engine.KeywordFallback {
+					// A later module failure must not mix incompatible scores.
+					degraded = true
+					data, Funcs, Modules, keywords = nil, nil, nil, nil
+				}
 				for _, r := range results {
 					funcRes := FuncRes{
 						AnchorID:    r.AnchorID,
@@ -1914,7 +1927,11 @@ func searchHandler() echo.HandlerFunc {
 						ParentPath:  r.ParentPath,
 					}
 					data = append(data, funcRes)
-					Modules = append(Modules, funcRes)
+					if degraded && r.Type == "" {
+						Funcs = append(Funcs, funcRes)
+					} else {
+						Modules = append(Modules, funcRes)
+					}
 				}
 				keywords = append(keywords, engine.Keywords...)
 			}
@@ -1925,13 +1942,15 @@ func searchHandler() echo.HandlerFunc {
 			return data[i].Score > data[j].Score
 		})
 
-		var resData = ResData{
-			data,
-			keywords,
-			Funcs,
-			Modules,
-			routeDecision,
-			llmDecision,
+		message := "OK"
+		if degraded {
+			resolvedMode = router.SearchModeKeyword
+			message = search.KeywordFallbackMessage()
+		}
+		resData := ResData{
+			FuncRes: data, Tags: keywords, Funcs: Funcs, Modules: Modules,
+			Route: routeDecision, LLMRoute: llmDecision,
+			Degraded: degraded, EffectiveMode: resolvedMode,
 		}
 		if strings.TrimSpace(req.ProjectDir) != "" {
 			if err := telemetry.RecordSearchEventWithMeta(req.ProjectDir, telemetry.EventMeta{
@@ -1952,7 +1971,7 @@ func searchHandler() echo.HandlerFunc {
 			}
 		}
 
-		return c.JSON(http.StatusOK, Response{Code: 0, Message: "OK", Data: resData})
+		return c.JSON(http.StatusOK, Response{Code: 0, Message: message, Data: resData})
 	}
 }
 

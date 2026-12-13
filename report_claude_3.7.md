@@ -89,20 +89,20 @@ flashmemory/                 (project root)
 
 ### 3.1 分析器 (Analyzer)
 
-<mcsymbol name="Analyzer" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="8" type="class"></mcsymbol> 是系统的核心组件之一，负责深度分析代码结构和语义。
+<mcsymbol name="Analyzer" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="8" type="class"></mcsymbol> 是系统的核心组件之一，负责深度分析代码结构和语义。
 
 #### 3.1.1 主要数据结构
 
-- <mcsymbol name="FunctionDescription" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="18" type="class"></mcsymbol>：存储函数的详细描述，包括名称、描述文本、参数、返回值和示例。
-- <mcsymbol name="ParameterDescription" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="27" type="class"></mcsymbol>：描述函数参数的结构。
-- <mcsymbol name="AnalysisResult" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="11" type="class"></mcsymbol>：存储分析结果，包括函数信息、描述、内部依赖、外部依赖和重要性评分。
+- <mcsymbol name="FunctionDescription" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="18" type="class"></mcsymbol>：存储函数的详细描述，包括名称、描述文本、参数、返回值和示例。
+- <mcsymbol name="ParameterDescription" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="27" type="class"></mcsymbol>：描述函数参数的结构。
+- <mcsymbol name="AnalysisResult" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="11" type="class"></mcsymbol>：存储分析结果，包括函数信息、描述、内部依赖、外部依赖和重要性评分。
 
 #### 3.1.2 核心功能
 
-- <mcsymbol name="AnalyzeFunction" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="32" type="function"></mcsymbol>：分析单个函数，生成描述和依赖关系。
-- <mcsymbol name="AnalyzeAll" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="96" type="function"></mcsymbol>：分析多个函数，考虑依赖顺序。
-- <mcsymbol name="AnalyzeFile" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="34" type="function"></mcsymbol>：分析整个文件中的函数。
-- <mcsymbol name="analyzeFunctionSemantics" filename="analyzer.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer.go" startline="50" type="function"></mcsymbol>：分析函数的语义（目前是 TODO 状态）。
+- <mcsymbol name="AnalyzeFunction" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="32" type="function"></mcsymbol>：分析单个函数，生成描述和依赖关系。
+- <mcsymbol name="AnalyzeAll" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="96" type="function"></mcsymbol>：分析多个函数，考虑依赖顺序。
+- <mcsymbol name="AnalyzeFile" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="34" type="function"></mcsymbol>：分析整个文件中的函数。
+- <mcsymbol name="analyzeFunctionSemantics" filename="analyzer.go" path="internal/analyzer/analyzer.go" startline="50" type="function"></mcsymbol>：分析函数的语义（目前是 TODO 状态）。
 
 #### 3.1.3 实现细节
 
@@ -114,17 +114,17 @@ flashmemory/                 (project root)
 
 #### 3.2.1 主要数据结构
 
-- <mcsymbol name="SearchEngine" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="11" type="class"></mcsymbol>：搜索引擎的主要结构，包含索引器和描述缓存。
-- <mcsymbol name="Searcher" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="8" type="class"></mcsymbol>：搜索器，提供不同类型的搜索功能。
-- <mcsymbol name="SearchResult" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="18" type="class"></mcsymbol>：搜索结果结构，包含 ID、名称、描述、得分和代码片段等信息。
-- <mcsymbol name="SearchOptions" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="28" type="class"></mcsymbol>：搜索选项，包括限制数量、最小得分、搜索类型和上下文大小。
+- <mcsymbol name="SearchEngine" filename="search.go" path="internal/search/search.go" startline="11" type="class"></mcsymbol>：搜索引擎的主要结构，包含索引器和描述缓存。
+- <mcsymbol name="Searcher" filename="search.go" path="internal/search/search.go" startline="8" type="class"></mcsymbol>：搜索器，提供不同类型的搜索功能。
+- <mcsymbol name="SearchResult" filename="search.go" path="internal/search/search.go" startline="18" type="class"></mcsymbol>：搜索结果结构，包含 ID、名称、描述、得分和代码片段等信息。
+- <mcsymbol name="SearchOptions" filename="search.go" path="internal/search/search.go" startline="28" type="class"></mcsymbol>：搜索选项，包括限制数量、最小得分、搜索类型和上下文大小。
 
 #### 3.2.2 核心功能
 
-- <mcsymbol name="Query" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="49" type="function"></mcsymbol>：执行查询，返回匹配的函数结果。
-- <mcsymbol name="Search" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="45" type="function"></mcsymbol>：根据搜索类型选择不同的搜索方法。
-- <mcsymbol name="semanticSearch" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="63" type="function"></mcsymbol>：语义搜索（目前是 TODO 状态）。
-- <mcsymbol name="SimpleEmbedding" filename="search.go" path="/Users/apple/Public/openProject/flashmemory/internal/search/search.go" startline="35" type="function"></mcsymbol>：将查询转换为嵌入向量（简化实现）。
+- <mcsymbol name="Query" filename="search.go" path="internal/search/search.go" startline="49" type="function"></mcsymbol>：执行查询，返回匹配的函数结果。
+- <mcsymbol name="Search" filename="search.go" path="internal/search/search.go" startline="45" type="function"></mcsymbol>：根据搜索类型选择不同的搜索方法。
+- <mcsymbol name="semanticSearch" filename="search.go" path="internal/search/search.go" startline="63" type="function"></mcsymbol>：语义搜索（目前是 TODO 状态）。
+- <mcsymbol name="SimpleEmbedding" filename="search.go" path="internal/search/search.go" startline="35" type="function"></mcsymbol>：将查询转换为嵌入向量（简化实现）。
 
 #### 3.2.3 实现细节
 
@@ -136,9 +136,9 @@ flashmemory/                 (project root)
 
 #### 3.3.1 主要数据结构
 
-- <mcsymbol name="Graph" filename="graph.go" path="/Users/apple/Public/openProject/flashmemory/internal/graph/graph.go" startline="44" type="class"></mcsymbol>：图结构，包含节点和边的集合。
-- <mcsymbol name="Node" filename="graph.go" path="/Users/apple/Public/openProject/flashmemory/internal/graph/graph.go" startline="8" type="class"></mcsymbol>：图节点，表示函数、结构体或包等代码元素。
-- <mcsymbol name="Edge" filename="graph.go" path="/Users/apple/Public/openProject/flashmemory/internal/graph/graph.go" startline="26" type="class"></mcsymbol>：图边，表示节点之间的关系，如调用、继承等。
+- <mcsymbol name="Graph" filename="graph.go" path="internal/graph/graph.go" startline="44" type="class"></mcsymbol>：图结构，包含节点和边的集合。
+- <mcsymbol name="Node" filename="graph.go" path="internal/graph/graph.go" startline="8" type="class"></mcsymbol>：图节点，表示函数、结构体或包等代码元素。
+- <mcsymbol name="Edge" filename="graph.go" path="internal/graph/graph.go" startline="26" type="class"></mcsymbol>：图边，表示节点之间的关系，如调用、继承等。
 
 #### 3.3.2 实现细节
 
@@ -150,11 +150,11 @@ flashmemory/                 (project root)
 
 #### 3.4.1 主要数据结构
 
-- <mcsymbol name="Stats" filename="visualize.go" path="/Users/apple/Public/openProject/flashmemory/internal/visualize/visualize.go" startline="21" type="class"></mcsymbol>：统计信息，包括函数、结构体和包的数量，平均复杂度，依赖指标和热门函数等。
+- <mcsymbol name="Stats" filename="visualize.go" path="internal/visualize/visualize.go" startline="21" type="class"></mcsymbol>：统计信息，包括函数、结构体和包的数量，平均复杂度，依赖指标和热门函数等。
 
 #### 3.4.2 核心功能
 
-- <mcsymbol name="GenerateComplexityChart" filename="visualize.go" path="/Users/apple/Public/openProject/flashmemory/internal/visualize/visualize.go" startline="54" type="function"></mcsymbol>：生成复杂度图表（目前是 TODO 状态）。
+- <mcsymbol name="GenerateComplexityChart" filename="visualize.go" path="internal/visualize/visualize.go" startline="54" type="function"></mcsymbol>：生成复杂度图表（目前是 TODO 状态）。
 
 ## 4. 系统工作流程
 
@@ -169,8 +169,8 @@ flashmemory/                 (project root)
 
 项目包含一些单元测试，主要测试了分析器的功能：
 
-- <mcsymbol name="TestAnalyzeFunctionBasic" filename="analyzer_test.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer_test.go" startline="10" type="function"></mcsymbol>：测试基本的函数分析功能。
-- <mcsymbol name="TestAnalyzeAllOrder" filename="analyzer_test.go" path="/Users/apple/Public/openProject/flashmemory/internal/analyzer/analyzer_test.go" startline="46" type="function"></mcsymbol>：测试多函数分析的依赖顺序。
+- <mcsymbol name="TestAnalyzeFunctionBasic" filename="analyzer_test.go" path="internal/analyzer/analyzer_test.go" startline="10" type="function"></mcsymbol>：测试基本的函数分析功能。
+- <mcsymbol name="TestAnalyzeAllOrder" filename="analyzer_test.go" path="internal/analyzer/analyzer_test.go" startline="46" type="function"></mcsymbol>：测试多函数分析的依赖顺序。
 
 ## 6. 系统优缺点分析
 

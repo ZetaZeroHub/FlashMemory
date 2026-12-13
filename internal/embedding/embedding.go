@@ -107,6 +107,15 @@ func EnsureEmbeddingsBatch(idx *index.Indexer) error {
 	logs.Infof("Generating vectors, total amount is %d, batch size is %d, maximum concurrency is %d", len(records), batchSize, maxWorkers)
 	jobs := make(chan batch)
 	var wg sync.WaitGroup
+	var writeMu sync.Mutex
+	var writeErr error
+	recordWriteError := func(id int, err error) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if writeErr == nil {
+			writeErr = fmt.Errorf("write function vector %d: %w", id, err)
+		}
+	}
 
 	for w := 0; w < maxWorkers; w++ {
 		go func() {
@@ -199,10 +208,12 @@ func EnsureEmbeddingsBatch(idx *index.Indexer) error {
 						})
 						if e != nil {
 							logs.Errorf("Failed to add Zvec function vector %d: %v", id, e)
+							recordWriteError(id, e)
 						}
 					} else {
 						if e := idx.FaissIndex.AddVector(id, avg); e != nil {
 							logs.Errorf("Failed to add vector for function %d: %v", id, e)
+							recordWriteError(id, e)
 						}
 					}
 				}
@@ -219,7 +230,7 @@ func EnsureEmbeddingsBatch(idx *index.Indexer) error {
 	close(jobs)
 	wg.Wait()
 
-	return nil
+	return writeErr
 }
 
 // EnsureCodeDescEmbeddingsBatch 使用多批次 + 并发 Worker Pool 来生成 code_desc 表的 Embeddings 并入索引

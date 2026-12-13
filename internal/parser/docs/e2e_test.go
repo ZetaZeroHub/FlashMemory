@@ -17,8 +17,8 @@ func kbAssetsDir() string {
 	candidates := []string{
 		// worktree path
 		filepath.Join("..", "..", "..", "assets", "data", "knowledge_base"),
-		// main repo path
-		"/Users/apple/Public/openProject/flashmemory/assets/data/knowledge_base",
+		// Optional fallback for worktrees without a local knowledge base.
+		os.Getenv("FLASHMEMORY_KB_DIR"),
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
